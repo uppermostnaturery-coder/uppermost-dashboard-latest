@@ -1,7 +1,7 @@
 import { providerRequest,ProviderError } from './http';
 import {communicationSendSuppressionReason} from '../sendSafety';
 import { compileEmail,assertProviderReady } from '../email';
-import { stagingEmailSuppressionReason,isAuthorizedStagingTemplateTest,type StagingTemplateTestAuthorization } from '../stagingEmailSafety';
+import { stagingEmailSuppressionReason,isAuthorizedStagingTemplateTest,isAuthorizedStagingOrderConfirmation,type StagingTemplateTestAuthorization,type StagingOrderConfirmationAuthorization } from '../stagingEmailSafety';
 export type ProviderMessage={id?:string;channel:string;category:string;subject?:string|null;html_content?:string|null;text_content?:string|null;structured_content?:Record<string,unknown>;parameter_schema?:Record<string,unknown>};
 const required=(name:string)=>{const value=process.env[name];if(!value)throw new ProviderError('FAILED_PERMANENT',0,'PROVIDER_UNCONFIGURED');return value;};
 const headers=(extra:Record<string,string>)=>({'Content-Type':'application/json',...extra});
@@ -9,11 +9,11 @@ function textVariables(source:string,variables:Record<string,unknown>){
  if(/[\r\n]/.test(source))throw new ProviderError('FAILED_PERMANENT',0,'INVALID_SUBJECT');
  return source.replace(/{{\s*(\w+)\s*}}/g,(_,key:string)=>{if(!(key in variables))throw new ProviderError('FAILED_PERMANENT',0,'MISSING_VARIABLE');return String(variables[key]).replace(/[\r\n]/g,' ');});
 }
-export async function sendProvider(message:ProviderMessage,artifact:Record<string,unknown>|null,destination:string,variables:Record<string,unknown>,fetcher=fetch,test?:StagingTemplateTestAuthorization|null):Promise<string>{
- const suppression=communicationSendSuppressionReason();
+export async function sendProvider(message:ProviderMessage,artifact:Record<string,unknown>|null,destination:string,variables:Record<string,unknown>,fetcher=fetch,test?:StagingTemplateTestAuthorization|null,authorization?:StagingOrderConfirmationAuthorization|null):Promise<string>{
+ const suppression=communicationSendSuppressionReason({authorization,channel:message.channel,versionId:message.id,destination});
  if(suppression)throw new ProviderError('FAILED_PERMANENT',0,suppression);
  const emailSuppression=message.channel==='EMAIL'||message.channel==='LEMLIST'?stagingEmailSuppressionReason():null;
- if(emailSuppression&&!(message.channel==='EMAIL'&&artifact?.sync_mode==='DIRECT_CONTENT'&&isAuthorizedStagingTemplateTest(test,message.id,destination)))throw new ProviderError('FAILED_PERMANENT',0,emailSuppression);
+ if(emailSuppression&&!isAuthorizedStagingOrderConfirmation(authorization,message.channel,message.id,destination)&&!(message.channel==='EMAIL'&&artifact?.sync_mode==='DIRECT_CONTENT'&&isAuthorizedStagingTemplateTest(test,message.id,destination)))throw new ProviderError('FAILED_PERMANENT',0,emailSuppression);
  assertProviderReady(message.channel,message.category,artifact);
  if(message.channel==='EMAIL'){
   const html=compileEmail(message.html_content||message.text_content||'',variables);

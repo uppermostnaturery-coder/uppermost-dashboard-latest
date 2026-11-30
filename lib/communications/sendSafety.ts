@@ -1,11 +1,13 @@
-import {stagingEmailSuppressionReason} from './stagingEmailSafety';
+import {stagingEmailSuppressionReason,isAuthorizedStagingOrderConfirmation,type StagingOrderConfirmationAuthorization} from './stagingEmailSafety';
+export type StagingSendContext={authorization?:StagingOrderConfirmationAuthorization|null;channel:unknown;versionId:unknown;destination:unknown};
 
 export function isCommunicationDryRun():boolean {
  return process.env.COMMUNICATION_DRY_RUN?.trim().toLowerCase()==='true';
 }
 
-// Allowlisted tests never override an explicit dry-run or an inconsistent staging target.
-export function communicationSendSuppressionReason():string|null {
+// Only a verified, still-valid order-confirmation permission may override staging dry-run.
+export function communicationSendSuppressionReason(context?:StagingSendContext):string|null {
+ if(context&&isAuthorizedStagingOrderConfirmation(context.authorization,context.channel,context.versionId,context.destination))return null;
  if(isCommunicationDryRun())return 'COMMUNICATION_DRY_RUN';
  return stagingEmailSuppressionReason();
 }

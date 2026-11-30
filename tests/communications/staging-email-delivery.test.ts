@@ -38,6 +38,7 @@ vi.mock('../../lib/communications/store', () => ({
 }));
 import { sendDelivery } from '../../lib/communications/delivery';
 import { sendProvider } from '../../lib/communications/providers/send';
+import {authorizeStagingOrderConfirmation,authorizeStagingTemplateTest} from '../../lib/communications/stagingEmailSafety';
 
 const staging = {
   VERCEL_ENV: 'preview',
@@ -82,6 +83,51 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe('strict staging email dry-run at real delivery/provider boundaries', () => {
+  function orderFixture(){
+    const version='26000000-0000-4000-8000-000000000002';
+    vi.stubEnv('COMMUNICATION_STAGING_ORDER_CONFIRMATION_ENABLED','true');
+    vi.stubEnv('COMMUNICATION_STAGING_ORDER_CONFIRMATION_EMAIL','dummy@example.test');
+    vi.stubEnv('COMMUNICATION_STAGING_ORDER_CONFIRMATION_VERSION_ID',version);
+    vi.stubEnv('COMMUNICATION_STAGING_ORDER_CONFIRMATION_EXPIRES_AT',new Date(Date.now()+20*60000).toISOString());
+    state.delivery.template_version_id=version;
+    Object.assign(state.rows.communication_template_versions,{id:version,template_id:'order-template',status:'ACTIVE',category:'TRANSACTIONAL'});
+    state.rows.communication_templates={logical_key:'UPPERMOST_ORDER_CONFIRMATION_V1'};
+    state.rows.customer_messages.order_id='order';
+    state.rows.communication_runs.event_context={event_type:'commerce.order.confirmed',order_id:'order'};
+    state.rows.orders={id:'order',customer_id:'customer',status:'CONFIRMED',paid_at:new Date().toISOString()};
+  }
+  it('sends a newly claimed approved staging order confirmation once through Brevo with dry-run enabled',async()=>{
+    orderFixture();await sendDelivery('delivery');await sendDelivery('delivery');
+    expect(state.status).toBe('ACCEPTED');expect(http).toHaveBeenCalledTimes(1);
+    expect(http.mock.calls[0][0]).toBe('https://api.brevo.com/v3/smtp/email');
+  });
+  it.each(['recipient','expired','long-window','template','inactive','branch','database','production','event','order','consent','dedicated'])('blocks staging order confirmation with invalid %s',async invalid=>{
+    orderFixture();
+    if(invalid==='recipient')state.rows.customers.email='other@example.test';
+    if(invalid==='expired')vi.stubEnv('COMMUNICATION_STAGING_ORDER_CONFIRMATION_EXPIRES_AT',new Date(Date.now()-1).toISOString());
+    if(invalid==='long-window')vi.stubEnv('COMMUNICATION_STAGING_ORDER_CONFIRMATION_EXPIRES_AT',new Date(Date.now()+60*60000).toISOString());
+    if(invalid==='template')state.rows.communication_templates.logical_key='UPPERMOST_WELCOME_V1';
+    if(invalid==='inactive')state.rows.communication_template_versions.status='DRAFT';
+    if(invalid==='branch')vi.stubEnv('VERCEL_GIT_COMMIT_REF','main');
+    if(invalid==='database')vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://wrong.example.test');
+    if(invalid==='production')vi.stubEnv('VERCEL_ENV','production');
+    if(invalid==='event')state.rows.communication_runs.event_context.event_type='customer.message.created';
+    if(invalid==='order')state.rows.orders.status='PAYMENT_PENDING';
+    if(invalid==='consent')state.rows.communication_preferences.allowed=false;
+    if(invalid==='dedicated')state.rows.customer_messages.metadata={communication_test:true,test_destination:'dummy@example.test'};
+    await sendDelivery('delivery');expect(http).not.toHaveBeenCalled();expect(['DRY_RUN','SUPPRESSED']).toContain(state.status);
+  });
+  it.each(['expired','recipient','version','channel','forged','dedicated'])('rechecks verified authorization immediately before provider HTTP: %s',async invalid=>{
+    orderFixture();
+    const version='26000000-0000-4000-8000-000000000002';
+    const authorization=authorizeStagingOrderConfirmation({channel:'EMAIL',versionId:version,destination:'dummy@example.test',templateKey:'UPPERMOST_ORDER_CONFIRMATION_V1',versionStatus:'ACTIVE',category:'TRANSACTIONAL',customerId:'customer',communicationTest:false,eventType:'commerce.order.confirmed',eventOrderId:'order',messageOrderId:'order',order:{id:'order',customer_id:'customer',status:'CONFIRMED',paid_at:'2026-11-30T00:00:00Z'}});
+    expect(authorization).not.toBeNull();
+    if(invalid==='expired')vi.stubEnv('COMMUNICATION_STAGING_ORDER_CONFIRMATION_EXPIRES_AT',new Date(Date.now()-1).toISOString());
+    const message={...state.rows.communication_template_versions,id:invalid==='version'?'wrong-version':version,channel:invalid==='channel'?'LEMLIST':'EMAIL'};
+    const dedicated=authorizeStagingTemplateTest({customerId:null,channel:'EMAIL',versionId:version,templateKey:'EMAIL_QSTASH_INTEGRATION_TEST',metadata:{communication_test:true}});
+    await expect(sendProvider(message,state.rows.communication_template_provider_artifacts,invalid==='recipient'?'other@example.test':'dummy@example.test',{name:'Dummy'},fetch,dedicated,invalid==='dedicated'?null:invalid==='forged'?{...authorization!}:authorization)).rejects.toThrow('COMMUNICATION_DRY_RUN');
+    expect(http).not.toHaveBeenCalled();
+  });
   it('suppresses WhatsApp marketing after STOP even for an allowlisted recipient',async()=>{
     liveFixture('WHATSAPP');state.marketingAllowed=false;
     await sendDelivery('delivery');expect(state.status).toBe('SUPPRESSED');expect(http).not.toHaveBeenCalled();

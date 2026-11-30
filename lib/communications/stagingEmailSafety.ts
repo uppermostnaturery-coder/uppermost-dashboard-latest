@@ -1,5 +1,4 @@
-// Historical dedicated-test metadata can be validated here, but provider-boundary
-// dry-run protection always takes precedence over any test authorization.
+// Staging targets fail closed unless every deployment binding matches.
 export function stagingEmailSuppressionReason(): string | null {
   const branch = process.env.VERCEL_GIT_COMMIT_REF;
   const database = process.env.NEXT_PUBLIC_SUPABASE_URL?.replace(/\/$/, '');
@@ -41,4 +40,30 @@ export function authorizeStagingTemplateTest(input:{customerId:unknown;channel:u
 export function isAuthorizedStagingTemplateTest(authorization:StagingTemplateTestAuthorization|null|undefined,versionId:unknown,destination:unknown):boolean {
   return !!authorization&&authorization[testAuthorization]===true&&authorization.versionId===versionId&&authorization.destination===email(destination)
     &&stagingTemplateTestWindow(versionId,destination)===authorization.window;
+}
+
+const orderAuthorizations=new WeakSet<object>();
+export type StagingOrderConfirmationAuthorization=Readonly<{versionId:string;destination:string;window:string}>;
+function orderConfirmationWindow(versionId:unknown,destination:unknown):string|null {
+  if(stagingEmailSuppressionReason()!=='STAGING_EMAIL_DRY_RUN'||process.env.COMMUNICATION_STAGING_ORDER_CONFIRMATION_ENABLED!=='true')return null;
+  const approved=email(process.env.COMMUNICATION_STAGING_ORDER_CONFIRMATION_EMAIL);
+  if(!/^[^\s,@]+@[^\s,@]+\.[^\s,@]+$/.test(approved)||email(destination)!==approved)return null;
+  if(!(process.env.COMMUNICATION_ALLOWED_TEST_EMAILS||'').split(',').map(email).includes(approved))return null;
+  if(typeof versionId!=='string'||!uuid.test(versionId)||versionId!==process.env.COMMUNICATION_STAGING_ORDER_CONFIRMATION_VERSION_ID)return null;
+  const window=process.env.COMMUNICATION_STAGING_ORDER_CONFIRMATION_EXPIRES_AT||'',remaining=Date.parse(window)-Date.now();
+  return Number.isFinite(remaining)&&remaining>0&&remaining<=30*60000?window:null;
+}
+// Inputs are server-loaded message, version, run and owned order facts, never request metadata.
+export function authorizeStagingOrderConfirmation(input:{channel:unknown;versionId:unknown;destination:unknown;templateKey:unknown;versionStatus:unknown;category:unknown;customerId:unknown;communicationTest:unknown;eventType:unknown;eventOrderId:unknown;messageOrderId:unknown;order:{id:unknown;customer_id:unknown;status:unknown;paid_at:unknown}|null}):StagingOrderConfirmationAuthorization|null {
+  const o=input.order;
+  if(input.channel!=='EMAIL'||input.templateKey!=='UPPERMOST_ORDER_CONFIRMATION_V1'||input.versionStatus!=='ACTIVE'||input.category!=='TRANSACTIONAL'
+    ||!input.customerId||input.communicationTest===true||input.eventType!=='commerce.order.confirmed'||!o||o.status!=='CONFIRMED'||!o.paid_at
+    ||o.customer_id!==input.customerId||o.id!==input.eventOrderId||(input.messageOrderId!=null&&o.id!==input.messageOrderId))return null;
+  const window=orderConfirmationWindow(input.versionId,input.destination);if(!window)return null;
+  const authorization=Object.freeze({versionId:input.versionId as string,destination:email(input.destination),window});
+  orderAuthorizations.add(authorization);return authorization;
+}
+export function isAuthorizedStagingOrderConfirmation(authorization:StagingOrderConfirmationAuthorization|null|undefined,channel:unknown,versionId:unknown,destination:unknown):boolean {
+  return !!authorization&&orderAuthorizations.has(authorization)&&channel==='EMAIL'&&authorization.versionId===versionId&&authorization.destination===email(destination)
+    &&orderConfirmationWindow(versionId,destination)===authorization.window;
 }
