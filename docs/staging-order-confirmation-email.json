@@ -1,0 +1,12 @@
+{
+  "logical_key": "UPPERMOST_ORDER_CONFIRMATION_V1",
+  "name": "Uppermost order confirmation",
+  "channel": "EMAIL",
+  "category": "TRANSACTIONAL",
+  "subject": "Your Uppermost order {{ order_number }}",
+  "html_content": "<html><body style=\"background:#F3EFE8;color:#402C19;font-family:Arial,Helvetica,sans-serif;\"><table role=\"presentation\" width=\"600\" style=\"max-width:600px;background:#FFFDFA;\"><tr><td style=\"padding:32px;\"><h1 style=\"font-family:Georgia,serif;\">Your Uppermost order {{ order_number }}</h1><p>Hello {{ name }},</p><p>We have received your Uppermost order.<br><br>We will share a separate update when your order is on its way.</p><p>Order: {{ order_number }}<br>Payment status: {{ payment_status }}</p><p>With care,<br>The Uppermost team</p><p>Questions? <a href=\"mailto:info@uppermost.store\">info@uppermost.store</a></p><p>Uppermost Naturery Private Limited<br>{{ company_address }}</p></td></tr></table></body></html>",
+  "text_content": "",
+  "structured_content": {},
+  "parameter_schema": {"required": ["order_number", "name", "payment_status", "company_address"], "body_parameters": []},
+  "change_reason": "Staging only: /experience returns 404. Remove unavailable order link; use canonical direct content without changing shared Brevo #21."
+}

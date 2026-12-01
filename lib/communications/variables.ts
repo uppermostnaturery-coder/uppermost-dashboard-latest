@@ -7,5 +7,6 @@ export function resolveMessageVariables(customer:{name:string;email?:string},mes
  if(facts.at)values.event_at=facts.at;
  const statusKey={'commerce.payment.changed':'payment_status','commerce.shipment.changed':'shipment_status','commerce.subscription.changed':'subscription_status'}[String(facts.event_type)];
  if(statusKey&&facts.status)values[statusKey]=facts.status;
+ if(facts.event_type==='commerce.order.confirmed'&&facts.payment_status==='CAPTURED')values.payment_status=facts.payment_status;
  return values;
 }

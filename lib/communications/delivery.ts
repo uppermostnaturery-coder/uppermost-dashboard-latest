@@ -3,12 +3,14 @@ import { deliveryPermission,isAllowedTestDestination } from './preferences';
 import { sendProvider,type ProviderMessage } from './providers/send';
 import { ProviderError,retryDelay } from './providers/http';
 import { resolveMessageVariables } from './variables';
+import {loadOrderConfirmationFacts} from './orderConfirmation';
 import {communicationSendSuppressionReason} from './sendSafety';
 import {stagingWhatsAppWorkflowsEnabled} from './whatsappWorkflows';
 import { stagingEmailSuppressionReason,authorizeStagingTemplateTest,authorizeStagingOrderConfirmation,type StagingTemplateTestAuthorization,type StagingOrderConfirmationAuthorization } from './stagingEmailSafety';
 export async function sendDelivery(id:string){
  const claimed=await rpc<Record<string,unknown>[]>('comm_claim_delivery',{p_id:id});if(!claimed.length)return;
  const delivery=claimed[0];const started=Date.now();let providerAttempted=false;
+ const deliveryFetch:typeof fetch=(...args)=>{providerAttempted=true;return fetch(...args);};
  try{
   if(delivery.channel==='WHATSAPP'&&stagingWhatsAppWorkflowsEnabled()){
    const reason=await rpc<string|null>('comm_whatsapp_delivery_permission',{p_delivery_id:id});
@@ -52,7 +54,7 @@ export async function sendDelivery(id:string){
    }
    if(!isAllowedTestDestination(String(delivery.channel),destination)){assertDb(await db.from('message_deliveries').update({status:'DRY_RUN',lease_until:null,suppression_reason:'TEST_DESTINATION_NOT_ALLOWLISTED'}).eq('id',id));return;}
    const variables=Object.fromEntries((version.data.parameter_schema.required||[]).map((key:string)=>[key,`TEST_${key}`]));
-   providerAttempted=true;const providerId=await sendProvider(version.data,artifact.data,destination,variables,fetch,authorization);
+   const providerId=await sendProvider(version.data,artifact.data,destination,variables,deliveryFetch,authorization);
    await rpc('comm_accept_delivery',{p_id:id,p_provider_id:providerId,p_latency:Date.now()-started});return;
   }
   if(emailSuppression&&!orderAuthorization){await suppress();return;}
@@ -74,12 +76,15 @@ export async function sendDelivery(id:string){
   const facts={...run.data?.event_context};const orderId=m.data.order_id||facts.order_id;
   const required:string[]=version.data.parameter_schema?.required||[];
   // A single owned order lookup for content is bounded; audience rules never join orders.
-  if(orderId&&required.some(k=>['order_number','total_paise','discount_paise'].includes(k))){
+  if(facts.event_type==='commerce.order.confirmed'&&required.includes('payment_status')){
+   if(!orderId||!facts.order_id||orderId!==facts.order_id)throw new ProviderError('FAILED_PERMANENT',0,'CONTENT_ORDER_BINDING_INVALID');
+   Object.assign(facts,await loadOrderConfirmationFacts(String(orderId),customer.data.id));
+  }else if(orderId&&required.some(k=>['order_number','total_paise','discount_paise'].includes(k))){
    const order=await db.from('orders').select('id,order_number,total_paise,discount_paise').eq('id',orderId).eq('customer_id',customer.data.id).single();assertDb(order);
    if(!order.data)throw new ProviderError('FAILED_PERMANENT',0,'CONTENT_ORDER_NOT_FOUND');Object.assign(facts,{...order.data,order_id:order.data.id});
   }
   const variables=resolveMessageVariables(customer.data,m.data,facts,action.variables||{});
-  providerAttempted=true;const providerId=await sendProvider(version.data as ProviderMessage,a.data,destination,variables,fetch,null,orderAuthorization);
+  const providerId=await sendProvider(version.data as ProviderMessage,a.data,destination,variables,deliveryFetch,null,orderAuthorization);
   await rpc('comm_accept_delivery',{p_id:id,p_provider_id:providerId,p_latency:Date.now()-started});
  }catch(error){
   const failure=error instanceof ProviderError?error:new ProviderError(providerAttempted?'RECONCILIATION_PENDING':'FAILED_PERMANENT',0,providerAttempted?'AMBIGUOUS_SEND_OR_PERSISTENCE':'CONTENT_OR_CONFIGURATION_INVALID');

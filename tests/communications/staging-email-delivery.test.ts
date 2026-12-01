@@ -11,7 +11,7 @@ vi.mock('../../lib/communications/store', () => ({
   db: {
     from(table: string) {
       const query: any = {
-        select() { return query; }, eq() { return query; },
+        select() { return query; }, eq() { return query; }, not() { return query; }, limit() { return query; },
         maybeSingle: async () => ({ data: state.rows[table] ?? null, error: null }),
         single: async () => ({ data: state.rows[table] ?? null, error: null }),
         update(value: Record<string, any>) {
@@ -19,7 +19,7 @@ vi.mock('../../lib/communications/store', () => ({
           if (table === 'message_deliveries') state.status = value.status ?? state.status;
           return query;
         },
-        then(resolve: any) { return Promise.resolve({ data: [], error: null }).then(resolve); },
+        then(resolve: any) { return Promise.resolve({ data: Array.isArray(state.rows[table]) ? state.rows[table] : [], error: null }).then(resolve); },
       };
       return query;
     },
@@ -100,6 +100,43 @@ describe('strict staging email dry-run at real delivery/provider boundaries', ()
     orderFixture();await sendDelivery('delivery');await sendDelivery('delivery');
     expect(state.status).toBe('ACCEPTED');expect(http).toHaveBeenCalledTimes(1);
     expect(http.mock.calls[0][0]).toBe('https://api.brevo.com/v3/smtp/email');
+  });
+  it('resolves a verified captured payment in the staging order-confirmation delivery',async()=>{
+    orderFixture();
+    Object.assign(state.rows.orders,{order_number:'TEST-ORDER',total_paise:42000,discount_paise:0,currency:'INR'});
+    state.rows.payment_attempts=[{order_id:'order',status:'CAPTURED',normalized_state:'CONFIRMED',provider:'RAZORPAY',provider_payment_id:'pay_test',provider_order_id:'order_test',amount_paise:42000,currency:'INR'}];
+    state.rows.communication_template_versions.html_content='<p>{{order_number}} {{payment_status}} {{company_address}}</p>';
+    state.rows.communication_template_versions.parameter_schema={required:['order_number','payment_status','company_address']};
+    state.rows.communication_template_provider_artifacts={sync_mode:'DIRECT_CONTENT'};
+    state.rows.communication_runs.rule_snapshot.action_config={variables:{company_address:'Approved business address'}};
+    await sendDelivery('delivery');
+    expect(state.status).toBe('ACCEPTED');
+    expect(JSON.parse(http.mock.calls[0][1]?.body as string).htmlContent).toContain('CAPTURED Approved business address');
+  });
+  it('classifies a template compilation error before HTTP as permanent',async()=>{
+    orderFixture();state.rows.communication_template_versions.html_content='<p>{{missing_value}}</p>';
+    await sendDelivery('delivery');
+    expect(http).not.toHaveBeenCalled();expect(state.status).toBe('FAILED_PERMANENT');
+    expect(state.updates.at(-1)?.suppression_reason).toBe('CONTENT_OR_CONFIGURATION_INVALID');
+  });
+  it('does not send an order confirmation when captured payment evidence is missing',async()=>{
+    orderFixture();state.rows.communication_template_versions.parameter_schema={required:['payment_status']};
+    state.rows.communication_template_versions.html_content='<p>{{payment_status}}</p>';
+    state.rows.payment_attempts=[];
+    await sendDelivery('delivery');
+    expect(http).not.toHaveBeenCalled();expect(state.status).toBe('FAILED_PERMANENT');
+  });
+  it('rejects a message/run order mismatch before using payment facts',async()=>{
+    liveFixture();state.rows.customer_messages.order_id='other-order';
+    state.rows.communication_runs.event_context={event_type:'commerce.order.confirmed',order_id:'order'};
+    state.rows.communication_template_versions.parameter_schema={required:['payment_status']};
+    await sendDelivery('delivery');
+    expect(http).not.toHaveBeenCalled();expect(state.updates.at(-1)?.suppression_reason).toBe('CONTENT_ORDER_BINDING_INVALID');
+  });
+  it('quarantines an EMAIL transport failure after HTTP was attempted',async()=>{
+    orderFixture();http.mockRejectedValue(new Error('timeout'));
+    await sendDelivery('delivery');await sendDelivery('delivery');
+    expect(state.status).toBe('RECONCILIATION_PENDING');expect(http).toHaveBeenCalledTimes(1);
   });
   it.each(['recipient','expired','long-window','template','inactive','branch','database','production','event','order','consent','dedicated'])('blocks staging order confirmation with invalid %s',async invalid=>{
     orderFixture();
