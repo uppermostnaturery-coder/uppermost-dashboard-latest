@@ -20,6 +20,20 @@ const testAuthorization = Symbol('staging-template-test');
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export type StagingTemplateTestAuthorization = Readonly<{[testAuthorization]:true;versionId:string;destination:string;window:string}>;
 const email=(v:unknown)=>typeof v==='string'?v.trim().toLowerCase():'';
+export function isConfiguredTestPhone(destination:unknown):boolean {
+ if(typeof destination!=='string')return false;
+ const phone=destination.replace(/\D/g,'');
+ return /^[1-9][0-9]{9,14}$/.test(phone)&&(process.env.COMMUNICATION_ALLOWED_TEST_PHONES||'').split(',').map(v=>v.replace(/\D/g,'')).includes(phone);
+}
+// Shared with the dormant E2E adapter; pure configuration checks must not initialize a DB client.
+export function stagingWhatsAppServerContext(){
+ if(stagingEmailSuppressionReason()!=='STAGING_EMAIL_DRY_RUN')throw new Error('E2E_CONTEXT_INVALID');
+ const build=process.env.VERCEL_GIT_COMMIT_SHA,reviewed=process.env.COMMUNICATION_E2E_REVIEWED_BUILD_SHA;
+ const app=process.env.WHATSAPP_APP_ID,waba=process.env.WHATSAPP_BUSINESS_ACCOUNT_ID,sender=process.env.WHATSAPP_PHONE_NUMBER_ID;
+ if(!build||!/^[0-9a-f]{40}$/.test(build)||reviewed!==build||![app,waba,sender].every(v=>typeof v==='string'&&/^[0-9]+$/.test(v)))throw new Error('E2E_CONTEXT_INVALID');
+ return {project_ref:'jwsivyxapfnyaafdcdos',base_url:'https://staging.uppermost.store',environment:'preview',branch:'staging',dry_run:true,
+  build_sha:build,reviewed_build_sha:reviewed,app_id:app,waba_id:waba,sender_id:sender};
+}
 export function stagingTemplateTestWindow(versionId:unknown,destination:unknown):string|null {
   if(stagingEmailSuppressionReason()!=='STAGING_EMAIL_DRY_RUN'||process.env.COMMUNICATION_STAGING_TEST_ENABLED!=='true')return null;
   const approved=email(process.env.COMMUNICATION_STAGING_TEST_EMAIL),recipient=email(destination);

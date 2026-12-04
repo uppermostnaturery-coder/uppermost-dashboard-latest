@@ -1,5 +1,6 @@
 import { providerRequest,ProviderError } from './http';
 import {communicationSendSuppressionReason} from '../sendSafety';
+import {reserveStagingWhatsAppOrder,type StagingWhatsAppOrderAuthorization} from '../stagingWhatsAppOrder';
 import { compileEmail,assertProviderReady } from '../email';
 import { stagingEmailSuppressionReason,isAuthorizedStagingTemplateTest,isAuthorizedStagingOrderConfirmation,type StagingTemplateTestAuthorization,type StagingOrderConfirmationAuthorization } from '../stagingEmailSafety';
 export type ProviderMessage={id?:string;channel:string;category:string;subject?:string|null;html_content?:string|null;text_content?:string|null;structured_content?:Record<string,unknown>;parameter_schema?:Record<string,unknown>};
@@ -9,8 +10,8 @@ function textVariables(source:string,variables:Record<string,unknown>){
  if(/[\r\n]/.test(source))throw new ProviderError('FAILED_PERMANENT',0,'INVALID_SUBJECT');
  return source.replace(/{{\s*(\w+)\s*}}/g,(_,key:string)=>{if(!(key in variables))throw new ProviderError('FAILED_PERMANENT',0,'MISSING_VARIABLE');return String(variables[key]).replace(/[\r\n]/g,' ');});
 }
-export async function sendProvider(message:ProviderMessage,artifact:Record<string,unknown>|null,destination:string,variables:Record<string,unknown>,fetcher=fetch,test?:StagingTemplateTestAuthorization|null,authorization?:StagingOrderConfirmationAuthorization|null):Promise<string>{
- const suppression=communicationSendSuppressionReason({authorization,channel:message.channel,versionId:message.id,destination});
+export async function sendProvider(message:ProviderMessage,artifact:Record<string,unknown>|null,destination:string,variables:Record<string,unknown>,fetcher=fetch,test?:StagingTemplateTestAuthorization|null,authorization?:StagingOrderConfirmationAuthorization|null,whatsappAuthorization?:StagingWhatsAppOrderAuthorization|null):Promise<string>{
+ const suppression=communicationSendSuppressionReason({authorization,whatsappAuthorization,channel:message.channel,versionId:message.id,destination});
  if(suppression)throw new ProviderError('FAILED_PERMANENT',0,suppression);
  const emailSuppression=message.channel==='EMAIL'||message.channel==='LEMLIST'?stagingEmailSuppressionReason():null;
  if(emailSuppression&&!isAuthorizedStagingOrderConfirmation(authorization,message.channel,message.id,destination)&&!(message.channel==='EMAIL'&&artifact?.sync_mode==='DIRECT_CONTENT'&&isAuthorizedStagingTemplateTest(test,message.id,destination)))throw new ProviderError('FAILED_PERMANENT',0,emailSuppression);
@@ -27,7 +28,16 @@ export async function sendProvider(message:ProviderMessage,artifact:Record<strin
    if(!variables.otp)throw new ProviderError('FAILED_PERMANENT',0,'MISSING_VARIABLE');
    components.push({type:'button',sub_type:'url',index:'0',parameters:[{type:'text',text:String(variables.otp)}]});
   }
-  const result=await providerRequest(`https://graph.facebook.com/${process.env.WHATSAPP_API_VERSION||'v25.0'}/${required('WHATSAPP_PHONE_NUMBER_ID')}/messages`,{method:'POST',headers:headers({Authorization:`Bearer ${required('WHATSAPP_ACCESS_TOKEN')}`}),body:JSON.stringify({messaging_product:'whatsapp',to:destination.replace(/\D/g,''),type:'template',template:{name:artifact?.provider_template_name,language:{code:artifact?.provider_language||'en_US'},components}})},fetcher);
+  const url=`https://graph.facebook.com/${process.env.WHATSAPP_API_VERSION||'v25.0'}/${required('WHATSAPP_PHONE_NUMBER_ID')}/messages`;
+  const request={method:'POST',headers:headers({Authorization:`Bearer ${required('WHATSAPP_ACCESS_TOKEN')}`}),body:JSON.stringify({messaging_product:'whatsapp',to:destination.replace(/\D/g,''),type:'template',template:{name:artifact?.provider_template_name,language:{code:artifact?.provider_language||'en_US'},components}})};
+  if(whatsappAuthorization)await reserveStagingWhatsAppOrder(whatsappAuthorization,message,artifact,destination,variables);
+  let result:Record<string,unknown>;
+  try{result=await providerRequest(url,request,fetcher);}
+  catch(error){
+   // This test lane has a one-attempt allowance: never automatically resend after provider access.
+   if(whatsappAuthorization)throw new ProviderError('RECONCILIATION_PENDING',0,'STAGING_WHATSAPP_SEND_RECONCILE');
+   throw error;
+  }
   const id=(result.messages as {id?:string}[]|undefined)?.[0]?.id;if(!id)throw new ProviderError('RECONCILIATION_PENDING',0,'MISSING_PROVIDER_MESSAGE_ID');return id;
  }
  if(message.channel==='SMS'){

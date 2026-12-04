@@ -5,6 +5,7 @@ import { ProviderError,retryDelay } from './providers/http';
 import { resolveMessageVariables } from './variables';
 import {loadOrderConfirmationFacts} from './orderConfirmation';
 import {communicationSendSuppressionReason} from './sendSafety';
+import {authorizeStagingWhatsAppOrder} from './stagingWhatsAppOrder';
 import {stagingWhatsAppWorkflowsEnabled} from './whatsappWorkflows';
 import { stagingEmailSuppressionReason,authorizeStagingTemplateTest,authorizeStagingOrderConfirmation,type StagingTemplateTestAuthorization,type StagingOrderConfirmationAuthorization } from './stagingEmailSafety';
 export async function sendDelivery(id:string){
@@ -32,7 +33,8 @@ export async function sendDelivery(id:string){
     orderAuthorization=authorizeStagingOrderConfirmation({channel:delivery.channel,versionId:version.data.id,destination:customer.data?.email,templateKey:template.data?.logical_key,versionStatus:version.data.status,category:version.data.category,customerId:message.data.customer_id,communicationTest:message.data.metadata?.communication_test,eventType:event?.event_type,eventOrderId:event?.order_id,messageOrderId:message.data.order_id,order:order.data});
    }
   }
-  const sendSuppression=communicationSendSuppressionReason({authorization:orderAuthorization,channel:delivery.channel,versionId:delivery.template_version_id,destination:orderAuthorization?.destination});
+  const whatsappAuthorization=delivery.channel==='WHATSAPP'?await authorizeStagingWhatsAppOrder(id):null;
+  const sendSuppression=communicationSendSuppressionReason({authorization:orderAuthorization,whatsappAuthorization,channel:delivery.channel,versionId:delivery.template_version_id,destination:whatsappAuthorization?.destination||orderAuthorization?.destination});
   if(sendSuppression){assertDb(await db.from('message_deliveries').update({status:'DRY_RUN',lease_until:null,next_attempt_at:null,suppression_reason:sendSuppression,latency_ms:Date.now()-started}).eq('id',id));return;}
   const emailSuppression=delivery.channel==='EMAIL'||delivery.channel==='LEMLIST'?stagingEmailSuppressionReason():null;
   const suppress=async()=>{assertDb(await db.from('message_deliveries').update({status:'DRY_RUN',lease_until:null,suppression_reason:emailSuppression,latency_ms:Date.now()-started}).eq('id',id));};
@@ -68,7 +70,7 @@ export async function sendDelivery(id:string){
   const destination=delivery.channel==='EMAIL'||delivery.channel==='LEMLIST'?customer.data.email:customer.data.phone;
   if(!destination)throw new ProviderError('FAILED_PERMANENT',0,'INVALID_DESTINATION');
   const dry=process.env.COMMUNICATION_DRY_RUN!=='false'||run.data?.dry_run===true;
-  if(dry&&!isAllowedTestDestination(String(delivery.channel),destination,orderAuthorization,version.data.id)){
+  if(dry&&!isAllowedTestDestination(String(delivery.channel),destination,orderAuthorization,version.data.id,whatsappAuthorization)){
    assertDb(await db.from('message_deliveries').update({status:'DRY_RUN',lease_until:null,suppression_reason:'RECIPIENT_NOT_ALLOWLISTED',latency_ms:Date.now()-started}).eq('id',id));return;
   }
   const reason=await deliveryPermission({deliveryId:id,customerId:customer.data.id,channel:String(delivery.channel),category:version.data.category,rule,abandoned:action.abandoned_cart===true});
@@ -88,7 +90,7 @@ export async function sendDelivery(id:string){
    if(!order.data)throw new ProviderError('FAILED_PERMANENT',0,'CONTENT_ORDER_NOT_FOUND');Object.assign(facts,{...order.data,order_id:order.data.id});
   }
   const variables=resolveMessageVariables(customer.data,m.data,facts,action.variables||{},parameters);
-  const providerId=await sendProvider(version.data as ProviderMessage,a.data,destination,variables,deliveryFetch,null,orderAuthorization);
+  const providerId=await sendProvider(version.data as ProviderMessage,a.data,destination,variables,deliveryFetch,null,orderAuthorization,whatsappAuthorization);
   await rpc('comm_accept_delivery',{p_id:id,p_provider_id:providerId,p_latency:Date.now()-started});
  }catch(error){
   const failure=error instanceof ProviderError?error:new ProviderError(providerAttempted?'RECONCILIATION_PENDING':'FAILED_PERMANENT',0,providerAttempted?'AMBIGUOUS_SEND_OR_PERSISTENCE':'CONTENT_OR_CONFIGURATION_INVALID');

@@ -1,5 +1,6 @@
 import {rpc,db,assertDb} from './store';
 import {stagingEmailSuppressionReason} from './stagingEmailSafety';
+import {stagingWhatsAppOrderConfig} from './stagingWhatsAppOrder';
 
 // Production keeps its existing path. New RPCs require the reviewed additive migration.
 export function stagingWhatsAppWorkflowsEnabled(){
@@ -14,7 +15,9 @@ export async function captureWhatsAppWorkflows(){
 export async function dispatchWhatsAppWorkflows(){
  if(!stagingWhatsAppWorkflowsEnabled())return;
  await captureWhatsAppWorkflows();
- await rpc('comm_dispatch_whatsapp_workflows',{p_limit:50,p_dry:true});
+ const config=stagingWhatsAppOrderConfig();
+ if(config)await rpc('comm_dispatch_whatsapp_order_tests',{p_limit:50,p_window:config.windowId,p_context:config.context});
+ else await rpc('comm_dispatch_whatsapp_workflows',{p_limit:50,p_dry:true});
 }
 
 // Preparation uses the same durable outbox/transport as all communications work.

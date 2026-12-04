@@ -39,6 +39,78 @@ async function capture(){await db.query('select comm_capture_whatsapp_workflows(
 const intent=async(w:string,s:string)=>one('select * from communication_whatsapp_workflow_intents where workflow=$1 and subject_id=$2',[w,s]);
 async function enable(w:string){await db.query("update communication_rules set status='ACTIVE',approved_at=now()-interval '1 day',valid_from=now()-interval '1 day' where name=$1",[`UPPERMOST_WHATSAPP_${w}_V1`]);}
 
+const orderTestContext={project_ref:'jwsivyxapfnyaafdcdos',base_url:'https://staging.uppermost.store',environment:'preview',branch:'staging',dry_run:true,build_sha:'a'.repeat(40),reviewed_build_sha:'a'.repeat(40),app_id:'111',waba_id:'222',sender_id:'333'};
+async function orderTestWindow(max=2){
+ const c=await customer();
+ await db.query("insert into communication_preferences(customer_id,channel,purpose,allowed,source) values($1,'WHATSAPP','TRANSACTIONAL',true,'EXPLICIT_TEST')",[c]);
+ const actor=await one('insert into auth.users(id) values(gen_random_uuid()) returning id');await db.query("insert into admin_memberships(user_id,role) values($1,'ADMIN')",[actor.id]);
+ const v=await one('select comm_create_template_version($1,null) id',[JSON.stringify({logical_key:'UPPERMOST_WHATSAPP_ORDER_CONFIRMATION_V1',name:'Fixture order',channel:'WHATSAPP',category:'TRANSACTIONAL',structured_content:{components:[{type:'BODY',text:'Fixture {{1}} {{2}} {{3}}'}]},parameter_schema:{required:['name','order_number','total_formatted'],body_parameters:['name','order_number','total_formatted']},change_reason:'In-memory fixture'})]);
+ await db.query("update communication_template_provider_artifacts set provider_status='APPROVED',provider_template_id='1449102433837178',provider_template_name='uppermost_order_confirmation_v1',provider_language='en',sync_mode='PROVIDER_TEMPLATE' where template_version_id=$1",[v.id]);
+ await db.query('select comm_activate_template($1)',[v.id]);
+ await db.query("update communication_rules set status='ACTIVE',version=version+1,approved_at=now()-interval '1 day',action_config=jsonb_build_object('templates',jsonb_build_object('WHATSAPP',$1::text),'variables','{}'::jsonb,'abandoned_cart',false) where name='UPPERMOST_WHATSAPP_ORDER_CONFIRMATION_V1'",[v.id]);
+ const w=await one("insert into communication_whatsapp_order_test_windows(approval_ref,approved_by,template_version_id,recipient_phones,context,expires_at,max_sends) values(gen_random_uuid(),$1,$2,array[(select normalized_phone from customers where id=$3)],$4,clock_timestamp()+interval '20 minutes',$5) returning id",[actor.id,v.id,c,JSON.stringify(orderTestContext),max]);
+ return {c,v:v.id,w:w.id};
+}
+async function orderTestDelivery(f:Awaited<ReturnType<typeof orderTestWindow>>){
+ const o=await order(f.c);const p=await payment(o);await db.query("update payment_attempts set normalized_state='CONFIRMED' where id=$1",[p]);await event('commerce.order.confirmed',f.c,o,{order_id:o});await capture();
+ await db.query('select comm_dispatch_whatsapp_order_tests(50,$1,$2)',[f.w,JSON.stringify(orderTestContext)]);
+ const i=await intent('ORDER_CONFIRMATION',o);await db.query('select comm_snapshot_batch($1)',[i.run_id]);await db.query('select comm_prepare_recipients($1)',[i.run_id]);
+ const d=await one("select id from message_deliveries where customer_message_id=$1 and channel='WHATSAPP'",[i.message_id]);await db.query('select * from comm_claim_delivery($1)',[d.id]);return {...f,o,p,i:i.id,d:d.id,run:i.run_id};
+}
+async function orderTestBinding(f:{d:string;w:string}){return (await one('select comm_authorize_whatsapp_order_test($1,$2,$3) b',[f.d,f.w,JSON.stringify(orderTestContext)])).b;}
+async function orderTestReserve(f:{d:string;w:string},b:unknown){return (await one('select comm_reserve_whatsapp_order_test($1,$2,$3,$4) ok',[f.d,f.w,JSON.stringify(orderTestContext),JSON.stringify(b)])).ok;}
+
+function restrictedOrderTests(){describe('restricted order-confirmation test allowance',()=>{
+ it('supports multiple fresh orders and spends a bounded allowance once per order',async()=>{
+  await db.exec(readFileSync('supabase/manual/prepare_staging_whatsapp_seven_workflows.sql','utf8'));
+  const window=await orderTestWindow(2),first=await orderTestDelivery(window),second=await orderTestDelivery(window);
+  const a=await orderTestBinding(first),b=await orderTestBinding(second);expect(a).not.toBeNull();expect(b).not.toBeNull();
+  expect(await Promise.all([orderTestReserve(first,a),orderTestReserve(first,a)])).toEqual([true,false]);
+  expect(await orderTestReserve(second,b)).toBe(true);
+  const third=await orderTestDelivery(window);expect(await orderTestBinding(third)).toBeNull();
+  expect((await one('select count(*)::int n from communication_whatsapp_order_test_attempts where window_id=$1',[window.w])).n).toBe(2);expect(fetch).not.toHaveBeenCalled();
+ });
+ it.each(['owner','amount','currency','payment','consent','STOP','rule','template','run','phone','revoked','source','lease','admin'])('revalidates %s between authorization and reservation',async change=>{
+  const f=await orderTestDelivery(await orderTestWindow()),b=await orderTestBinding(f);expect(b).not.toBeNull();
+  if(change==='owner')await db.query('update orders set customer_id=$1 where id=$2',[await customer(),f.o]);
+  if(change==='amount')await db.query('update payment_attempts set amount_paise=1 where id=$1',[f.p]);
+  if(change==='currency')await db.query("update payment_attempts set raw_metadata=jsonb_set(raw_metadata,'{currency}','\"USD\"') where id=$1",[f.p]);
+  if(change==='payment')await db.query("update payment_attempts set normalized_state='VERIFYING' where id=$1",[f.p]);
+  if(change==='consent')await db.query("update communication_preferences set allowed=false where customer_id=$1 and channel='WHATSAPP' and purpose='TRANSACTIONAL'",[f.c]);
+  if(change==='STOP')await db.query("select comm_phone_opt_out((select phone from customers where id=$1),'WHATSAPP')",[f.c]);
+  if(change==='rule')await db.exec("update communication_rules set status='PAUSED' where name='UPPERMOST_WHATSAPP_ORDER_CONFIRMATION_V1'");
+  if(change==='template')await db.query("update communication_template_provider_artifacts set provider_status='PAUSED' where template_version_id=$1",[f.v]);
+  if(change==='run')await db.query("update communication_runs set event_context='{}' where id=$1",[f.run]);
+  if(change==='phone')await db.query("update customers set phone='+919111111111' where id=$1",[f.c]);
+  if(change==='revoked')await db.query('update communication_whatsapp_order_test_windows set revoked_at=clock_timestamp() where id=$1',[f.w]);
+  if(change==='source')await db.query('update communication_whatsapp_workflow_intents set source_outbox_id=null where id=$1',[f.i]);
+  if(change==='lease')await db.query("update message_deliveries set lease_until=clock_timestamp()-interval '1 minute' where id=$1",[f.d]);
+  if(change==='admin')await db.query('update admin_memberships set active=false where user_id=(select approved_by from communication_whatsapp_order_test_windows where id=$1)',[f.w]);
+  expect(await orderTestReserve(f,b)).toBe(false);
+ });
+ it('rejects forged bindings and historical orders without changing old dry-run runs',async()=>{
+  const f=await orderTestDelivery(await orderTestWindow()),b=await orderTestBinding(f);expect(b).not.toBeNull();
+  expect(await orderTestReserve(f,{...b,parameters:['Fixture','FORGED','1']})).toBe(false);
+  await db.query("update orders set created_at=clock_timestamp()-interval '1 day' where id=$1",[f.o]);expect(await orderTestBinding(f)).toBeNull();
+ });
+ it('never reuses a spent order across retries or another authorization window',async()=>{
+  const f=await orderTestDelivery(await orderTestWindow()),b=await orderTestBinding(f);expect(await orderTestReserve(f,b)).toBe(true);
+  await db.query("update message_deliveries set status='FAILED_RETRYABLE',retry_count=1,next_attempt_at=now() where id=$1",[f.d]);await db.query('select * from comm_claim_delivery($1)',[f.d]);expect(await orderTestBinding(f)).toBeNull();
+  await expect(db.exec('delete from communication_whatsapp_order_test_attempts')).rejects.toThrow('ORDER_TEST_ATTEMPT_IMMUTABLE');
+  await expect(db.query('update communication_whatsapp_order_test_windows set max_sends=10 where id=$1',[f.w])).rejects.toThrow('ORDER_TEST_WINDOW_IMMUTABLE');
+ });
+ it('keeps window and attempt records private and denies browser RPC execution',async()=>{
+  for(const role of ['anon','authenticated'])for(const table of ['communication_whatsapp_order_test_windows','communication_whatsapp_order_test_attempts'])expect((await one('select has_table_privilege($1,$2,\'SELECT\') ok',[role,table])).ok).toBe(false);
+  for(const role of ['anon','authenticated'])expect((await one("select has_function_privilege($1,'comm_reserve_whatsapp_order_test(uuid,uuid,jsonb,jsonb)','EXECUTE') ok",[role])).ok).toBe(false);
+ });
+ it('permits the service role to reserve but not reset an allowance',async()=>{
+  const f=await orderTestDelivery(await orderTestWindow());await db.exec('set role service_role');
+  try{const b=await orderTestBinding(f);expect(b).not.toBeNull();expect(await orderTestReserve(f,b)).toBe(true);await expect(db.exec('truncate communication_whatsapp_order_test_attempts')).rejects.toThrow('permission denied');}
+  finally{await db.exec('reset role');}
+ });
+});
+
+}
 describe('seven WhatsApp workflows on the canonical engine',()=>{
  it('ingests one authenticated synthetic shipment for a known local order without any provider call',async()=>{
   vi.stubEnv('VERCEL_ENV','preview');vi.stubEnv('VERCEL_GIT_COMMIT_REF','staging');vi.stubEnv('NEXT_PUBLIC_SUPABASE_URL','https://jwsivyxapfnyaafdcdos.supabase.co');vi.stubEnv('COMMUNICATION_BASE_URL','https://staging.uppermost.store');vi.stubEnv('COMMUNICATION_DRY_RUN','true');vi.stubEnv('SHIPROCKET_WEBHOOK_SECRET','synthetic-local-only');vi.stubEnv('SHIPROCKET_PICKUP_POSTCODE','110001');
@@ -188,3 +260,4 @@ describe('seven WhatsApp workflows on the canonical engine',()=>{
   expect((await one('select status from shipments where id=$1',[s.id])).status).toBe('DELIVERED');
  });
 });
+restrictedOrderTests();

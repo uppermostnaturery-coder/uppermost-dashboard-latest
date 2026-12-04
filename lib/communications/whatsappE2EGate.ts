@@ -1,5 +1,5 @@
 import {rpc} from './store';
-import {stagingEmailSuppressionReason} from './stagingEmailSafety';
+import {stagingEmailSuppressionReason,stagingWhatsAppServerContext} from './stagingEmailSafety';
 
 // Dormant service-only operations. No route, dispatcher, sender or flag calls
 // these operations. A reservation records a spent budget, never a send bypass.
@@ -9,13 +9,7 @@ function assertStaging(){
  if(stagingEmailSuppressionReason()!=='STAGING_EMAIL_DRY_RUN')throw new Error('E2E_CONTEXT_INVALID');
 }
 function serverContext(){
- assertStaging();
- const build=process.env.VERCEL_GIT_COMMIT_SHA;
- const reviewed=process.env.COMMUNICATION_E2E_REVIEWED_BUILD_SHA;
- const app=process.env.WHATSAPP_APP_ID,waba=process.env.WHATSAPP_BUSINESS_ACCOUNT_ID,sender=process.env.WHATSAPP_PHONE_NUMBER_ID;
- if(!build||!/^[0-9a-f]{40}$/.test(build)||reviewed!==build||![app,waba,sender].every(v=>typeof v==='string'&&/^[0-9]+$/.test(v)))throw new Error('E2E_CONTEXT_INVALID');
- return {project_ref:'jwsivyxapfnyaafdcdos',base_url:'https://staging.uppermost.store',environment:'preview',branch:'staging',dry_run:true,
-  build_sha:build,reviewed_build_sha:reviewed,app_id:app,waba_id:waba,sender_id:sender};
+ return stagingWhatsAppServerContext();
 }
 export type WhatsAppE2EAuthorizationInput={deliveryId:string;approvalRef:string;approvedBy:string;consentId:string;expiresAt:string};
 export async function authorizeWhatsAppE2E(input:WhatsAppE2EAuthorizationInput):Promise<string>{

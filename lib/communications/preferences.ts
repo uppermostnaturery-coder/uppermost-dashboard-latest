@@ -1,9 +1,11 @@
 import { db,rpc,assertDb } from './store';
 import {isCommunicationDryRun} from './sendSafety';
 import {isAuthorizedStagingOrderConfirmation,type StagingOrderConfirmationAuthorization} from './stagingEmailSafety';
+import {isAuthorizedStagingWhatsAppOrder,type StagingWhatsAppOrderAuthorization} from './stagingWhatsAppOrder';
 export function quietHour(hour:number,start:number,end:number){return start===end?false:start<end?hour>=start&&hour<end:hour>=start||hour<end;}
-export function isAllowedTestDestination(channel:string,destination:string,authorization?:StagingOrderConfirmationAuthorization|null,versionId?:unknown){
+export function isAllowedTestDestination(channel:string,destination:string,authorization?:StagingOrderConfirmationAuthorization|null,versionId?:unknown,whatsappAuthorization?:StagingWhatsAppOrderAuthorization|null){
  if(isAuthorizedStagingOrderConfirmation(authorization,channel,versionId,destination))return true;
+ if(isAuthorizedStagingWhatsAppOrder(whatsappAuthorization,channel,versionId,destination))return true;
  if(isCommunicationDryRun())return false;
  const source=channel==='EMAIL'||channel==='LEMLIST'?process.env.COMMUNICATION_ALLOWED_TEST_EMAILS:process.env.COMMUNICATION_ALLOWED_TEST_PHONES;
  const normalize=(v:string)=>channel==='EMAIL'||channel==='LEMLIST'?v.trim().toLowerCase():v.replace(/\D/g,'');
