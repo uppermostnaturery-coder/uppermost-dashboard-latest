@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isDeepStrictEqual } from 'node:util';
 import { db,rpc,assertDb } from './store';
 import { compileEmail,compileLemlistEmail,assertProviderReady } from './email';
 import { AdminError } from '../admin/policy';
@@ -49,7 +50,7 @@ export async function refreshMetaArtifact(id:string){
  if(!artifact)throw new AdminError('PROVIDER_TEMPLATE_NOT_FOUND',404);
  const version=await db.from('communication_template_versions').select('structured_content,status').eq('id',id).single();assertDb(version);
  if(!version.data)throw new AdminError('TEMPLATE_NOT_FOUND',404);
- if(version.data.status==='DRAFT'&&JSON.stringify(artifact.components)!==JSON.stringify(version.data.structured_content.components))throw new AdminError('PROVIDER_CONTENT_MISMATCH',409);
+ if(version.data.status==='DRAFT'&&(!Array.isArray(artifact.components)||!Array.isArray(version.data.structured_content.components)||!isDeepStrictEqual(artifact.components,version.data.structured_content.components)))throw new AdminError('PROVIDER_CONTENT_MISMATCH',409);
  assertDb(await db.from('communication_template_provider_artifacts').update({provider_template_id:String(artifact.id),provider_status:String(artifact.status),provider_payload_snapshot:artifact,last_synced_at:new Date().toISOString()}).eq('id',a.data.id));
  return {status:artifact.status};
 }

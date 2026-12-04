@@ -75,15 +75,19 @@ export async function sendDelivery(id:string){
   if(reason){assertDb(await db.from('message_deliveries').update({status:'SUPPRESSED',suppression_reason:reason,lease_until:null}).eq('id',id));return;}
   const facts={...run.data?.event_context};const orderId=m.data.order_id||facts.order_id;
   const required:string[]=version.data.parameter_schema?.required||[];
+  const parameters:string[]=[...required,...version.data.parameter_schema?.body_parameters||[]];
+  const needsFormattedTotal=parameters.includes('total_formatted');
+  if(needsFormattedTotal&&(!orderId||facts.order_id&&orderId!==facts.order_id))throw new ProviderError('FAILED_PERMANENT',0,'CONTENT_ORDER_BINDING_INVALID');
   // A single owned order lookup for content is bounded; audience rules never join orders.
-  if(facts.event_type==='commerce.order.confirmed'&&required.includes('payment_status')){
+  // WhatsApp order confirmation always requires settlement evidence, regardless of placeholders.
+  if(facts.event_type==='commerce.order.confirmed'&&(delivery.channel==='WHATSAPP'||required.includes('payment_status')||needsFormattedTotal)){
    if(!orderId||!facts.order_id||orderId!==facts.order_id)throw new ProviderError('FAILED_PERMANENT',0,'CONTENT_ORDER_BINDING_INVALID');
    Object.assign(facts,await loadOrderConfirmationFacts(String(orderId),customer.data.id));
-  }else if(orderId&&required.some(k=>['order_number','total_paise','discount_paise'].includes(k))){
+  }else if(orderId&&(needsFormattedTotal||required.some(k=>['order_number','total_paise','discount_paise'].includes(k)))){
    const order=await db.from('orders').select('id,order_number,total_paise,discount_paise').eq('id',orderId).eq('customer_id',customer.data.id).single();assertDb(order);
    if(!order.data)throw new ProviderError('FAILED_PERMANENT',0,'CONTENT_ORDER_NOT_FOUND');Object.assign(facts,{...order.data,order_id:order.data.id});
   }
-  const variables=resolveMessageVariables(customer.data,m.data,facts,action.variables||{});
+  const variables=resolveMessageVariables(customer.data,m.data,facts,action.variables||{},parameters);
   const providerId=await sendProvider(version.data as ProviderMessage,a.data,destination,variables,deliveryFetch,null,orderAuthorization);
   await rpc('comm_accept_delivery',{p_id:id,p_provider_id:providerId,p_latency:Date.now()-started});
  }catch(error){
