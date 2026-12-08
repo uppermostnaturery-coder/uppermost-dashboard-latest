@@ -15,6 +15,13 @@ export function stagingWhatsAppOrderConfig():Config|null {
  if(!windowId||!uuid.test(windowId))return null;
  try{return {windowId,context:stagingWhatsAppServerContext()};}catch{return null;}
 }
+// Keep the existing commerce digits policy pure: customers.ts initializes the database.
+// The restricted lane additionally requires a valid, exactly matching saved canonical identity.
+export function verifiedStagingWhatsAppOrderPhone(raw:unknown,saved:unknown):string|null{
+ if(typeof raw!=='string'||typeof saved!=='string')return null;
+ const digits=raw.replace(/\D/g,''),canonical=digits.length===10?'+91'+digits:'+'+digits;
+ return /^\+[1-9][0-9]{9,14}$/.test(canonical)&&canonical===saved?canonical:null;
+}
 export async function authorizeStagingWhatsAppOrder(deliveryId:string):Promise<StagingWhatsAppOrderAuthorization|null>{
  const config=stagingWhatsAppOrderConfig();if(!config||!uuid.test(deliveryId))return null;
  let result:unknown;
@@ -23,7 +30,7 @@ export async function authorizeStagingWhatsAppOrder(deliveryId:string):Promise<S
  if(!result||typeof result!=='object')return null;
  const b=result as Binding,expiry=Date.parse(b.expires_at);
  if(b.window_id!==config.windowId||b.delivery_id!==deliveryId||!uuid.test(b.version_id||'')
-  ||!isDeepStrictEqual(b.context,config.context)||!isConfiguredTestPhone(b.destination)
+  ||!isDeepStrictEqual(b.context,config.context)||typeof b.destination!=='string'||!/^\+[1-9][0-9]{9,14}$/.test(b.destination)||!isConfiguredTestPhone(b.destination)
   ||!Number.isFinite(expiry)||expiry<=Date.now()||expiry>Date.now()+30*60000
   ||b.template?.id!==b.version_id||b.template?.channel!=='WHATSAPP'||b.template?.category!=='TRANSACTIONAL'
   ||!isDeepStrictEqual((b.template.parameter_schema as Row)?.body_parameters,bodyKeys)

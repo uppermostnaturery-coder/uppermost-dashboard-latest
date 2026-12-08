@@ -5,7 +5,7 @@ import { ProviderError,retryDelay } from './providers/http';
 import { resolveMessageVariables } from './variables';
 import {loadOrderConfirmationFacts} from './orderConfirmation';
 import {communicationSendSuppressionReason} from './sendSafety';
-import {authorizeStagingWhatsAppOrder} from './stagingWhatsAppOrder';
+import {authorizeStagingWhatsAppOrder,verifiedStagingWhatsAppOrderPhone} from './stagingWhatsAppOrder';
 import {stagingWhatsAppWorkflowsEnabled} from './whatsappWorkflows';
 import { stagingEmailSuppressionReason,authorizeStagingTemplateTest,authorizeStagingOrderConfirmation,type StagingTemplateTestAuthorization,type StagingOrderConfirmationAuthorization } from './stagingEmailSafety';
 export async function sendDelivery(id:string){
@@ -60,14 +60,15 @@ export async function sendDelivery(id:string){
    await rpc('comm_accept_delivery',{p_id:id,p_provider_id:providerId,p_latency:Date.now()-started});return;
   }
   if(emailSuppression&&!orderAuthorization){await suppress();return;}
-  const customer=await db.from('customers').select('id,email,phone,name').eq('id',m.data.customer_id).single();assertDb(customer);
+  const customer=await db.from('customers').select('id,email,phone,normalized_phone,name').eq('id',m.data.customer_id).single();assertDb(customer);
   if(!customer.data)throw new Error('CUSTOMER_MISSING');
   const version=await db.from('communication_template_versions').select('*').eq('id',delivery.template_version_id).single();assertDb(version);
   const a=await db.from('communication_template_provider_artifacts').select('*').eq('template_version_id',delivery.template_version_id).maybeSingle();assertDb(a);
   const r=await db.from('communication_run_recipients').select('run_id').eq('id',delivery.run_recipient_id).maybeSingle();assertDb(r);
   const run=r.data?await db.from('communication_runs').select('rule_snapshot,dry_run,event_context').eq('id',r.data.run_id).single():{data:null,error:null};assertDb(run);
   const rule=run.data?.rule_snapshot||{};const action=rule.action_config||{};
-  const destination=delivery.channel==='EMAIL'||delivery.channel==='LEMLIST'?customer.data.email:customer.data.phone;
+  const destination=whatsappAuthorization?verifiedStagingWhatsAppOrderPhone(customer.data.phone,customer.data.normalized_phone):delivery.channel==='EMAIL'||delivery.channel==='LEMLIST'?customer.data.email:customer.data.phone;
+  if(whatsappAuthorization&&destination!==whatsappAuthorization.destination)throw new ProviderError('FAILED_PERMANENT',0,'INVALID_DESTINATION');
   if(!destination)throw new ProviderError('FAILED_PERMANENT',0,'INVALID_DESTINATION');
   const dry=process.env.COMMUNICATION_DRY_RUN!=='false'||run.data?.dry_run===true;
   if(dry&&!isAllowedTestDestination(String(delivery.channel),destination,orderAuthorization,version.data.id,whatsappAuthorization)){

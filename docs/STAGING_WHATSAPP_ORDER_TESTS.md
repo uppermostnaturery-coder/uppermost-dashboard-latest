@@ -36,9 +36,9 @@ expired or revoked window never restores a spent attempt. A crash after reservin
 can spend allowance without sending; this is deliberate to avoid duplicate sends.
 The database reservation is the authorization point; no database lock spans HTTP.
 
-## Migration draft (separate review required)
+## Migrations (correction requires separate approval)
 
-`supabase/migrations/20261204083747_restricted_whatsapp_order_tests.sql` adds:
+`supabase/migrations/20261204083747_restricted_whatsapp_order_tests.sql` is already applied to staging (operator-confirmed). It added:
 
 - RLS-protected service-only windows (1–5 approved phones, 1–10 attempts,
   maximum 30 minutes, active ADMIN approval, current reviewed build/sender binding).
@@ -46,7 +46,7 @@ The database reservation is the authorization point; no database lock spans HTTP
 - A restricted dispatcher plus read authorization and one-use reservation RPCs.
 
 It creates no authorization windows, changes no existing rules/templates, and
-grants no browser access. Do not apply it during local implementation. Any future
+grants no browser access. Do not rerun the historical migration. Any future
 application must be separately approved for project `jwsivyxapfnyaafdcdos` only.
 An opt-in flag without the migration fails closed. No provider call is made to
 verify payment: the existing verified reconciliation records are the authority.
@@ -142,9 +142,74 @@ to the phone allowlist; an opt-out prevents reservation.
 Disable the new opt-in flag or let the short window expire; global dry-run stays
 `true`. With separate approval, set the specific window's `revoked_at` to
 `clock_timestamp()` (idempotently). Keep the immutable attempt ledger; do not
-delete, truncate, restore allowance, or requeue anything. Reverting the local code
-restores the previous all-dry WhatsApp path; leave the additive schema dormant.
+delete, truncate, restore allowance, or requeue anything. Disable the restricted opt-in before any code rollback; reverting code alone
+does not guarantee all restricted recipients remain dry. Leave the schema dormant.
 
 Tests use synthetic credentials, mocked HTTP/RPCs and in-memory PGlite only.
 They cannot establish actual Meta delivery, deployed configuration or migration
 state. No actual messages or connected-database writes were used in implementation.
+
+## Phone correction and fresh retest prerequisites (8 December 2026)
+
+The failed restricted test used a ten-digit raw customer phone and a matching
+saved canonical phone with country code 91. Restricted SQL instead prefixed only
+'+', so the dispatcher left the run dry and authorization could not verify the
+binding. Expiry was not the original failure: the delivery existed before expiry.
+No allowance was consumed and no Meta request was made (operator-supplied evidence).
+
+The forward migration
+`supabase/migrations/20261208104210_restricted_whatsapp_order_phone_normalization.sql`
+replaces only the restricted snapshot and dispatcher functions. It strips
+non-digits, adds '+91' only for exactly ten digits, otherwise prefixes '+',
+requires canonical format (10-15 digits, first digit nonzero), and verifies exact
+equality with `customers.normalized_phone` before window-recipient and STOP checks.
+Missing, invalid or inconsistent identities fail closed. Existing international
+and formatted inputs retain commerce policy; this is not new country inference.
+
+Restricted delivery independently verifies the current raw/saved pair and its
+exact match to the database-issued capability destination. That canonical phone
+passes through the delivery allowlist and provider reservation; Meta receives its
+digits without '+'. The pure verifier does not import the database-initializing
+commerce customer module. Email, SMS, OTP, other WhatsApp lanes and production
+retain their destination selection and authorization behavior. In particular, the
+older dormant ORDER_SHIPPED gate is outside this correction and still has its
+historical normalization behavior; changing that gate requires separate scope.
+
+Local verification uses mocked HTTP and in-memory PGlite with actual ordered
+migrations. It covers normalization, upgrade compatibility and preserved function
+attributes/ACLs, denied identity/consent/STOP/payment/ownership/event/template/window
+bindings, expiry and irreversible duplicate reservation. These tests do not prove
+the current deployed configuration, database state, transport or Meta delivery.
+
+The following are separate, later approved staging steps, not actions performed
+by this change:
+
+1. Review and apply only the new forward migration to the independently verified
+   staging project. Confirm existing signatures, SECURITY INVOKER, empty search
+   paths, service-role permissions and RLS. Preserve all customer and attempt rows.
+2. Deploy the corrected staging code; verify the deployed build and reviewed-build
+   SHA agree, and the project/base URL/environment/branch/sender bindings are exact.
+   Keep global `COMMUNICATION_DRY_RUN=true`.
+3. Read current eligibility without changing it: raw/saved phone agreement,
+   environment allowlist, affirmative transactional consent and no STOP record;
+   exact ACTIVE rule/template version, APPROVED provider artifact and three body
+   parameters; healthy outbox/QStash/delivery processing. Missing approval or
+   consent is a blocker for a separate authorized action, never a reason to relax
+   the gate or edit a customer phone as a workaround.
+4. Only after separate approval, issue a new short authorization window pinned to
+   the corrected deployed build/sender and reviewed canonical recipients. The old
+   expired window is unusable even with unused allowance. Use its new UUID only
+   through separately approved staging configuration; do not reuse old IDs here.
+5. Create a fresh initial order normally after window issuance. Require captured
+   verified payment, matching amount/currency and a fresh correlated confirmation
+   event. Let normal workers dispatch, snapshot, claim and reserve once before
+   expiry. Do not replay/reset the historical failed order, intent, run or delivery.
+6. Inspect normalized delivery state, immutable attempt count and provider message
+   ID, then allow expiry or separately revoke the window. A consumed or ambiguous
+   attempt must never be restored or automatically resent.
+
+Rollback: stop the restricted opt-in or separately revoke/expire its window while
+keeping global dry-run true. Preserve the attempt ledger. Prefer leaving the
+corrected functions dormant. If source rollback is explicitly required later,
+prepare another ordered migration restoring both prior function definitions;
+do not edit migration history, drop the schema or restore spent allowance.

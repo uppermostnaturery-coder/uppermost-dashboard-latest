@@ -5,7 +5,7 @@ vi.mock('../../lib/communications/store',()=>({rpc:state.rpc,assertDb:(r:{error:
  let rows=[...(state.rows[table]||[])];
  const q={select(){return q;},eq(k:string,v:unknown){rows=rows.filter(r=>r[k]===v);return q;},not(k:string,_op:string,v:unknown){rows=rows.filter(r=>r[k]!==v);return q;},limit(n:number){rows=rows.slice(0,n);return q;},update(value:Row){state.updates.push(value);return q;},single:async()=>({data:rows[0],error:null}),maybeSingle:async()=>({data:rows[0]||null,error:null}),then(resolve:(r:{data:Row[];error:null})=>unknown){return Promise.resolve({data:rows,error:null}).then(resolve);}};return q;
 }}}));
-import {authorizeStagingWhatsAppOrder,isAuthorizedStagingWhatsAppOrder,reserveStagingWhatsAppOrder,stagingWhatsAppOrderConfig} from '../../lib/communications/stagingWhatsAppOrder';
+import {verifiedStagingWhatsAppOrderPhone,authorizeStagingWhatsAppOrder,isAuthorizedStagingWhatsAppOrder,reserveStagingWhatsAppOrder,stagingWhatsAppOrderConfig} from '../../lib/communications/stagingWhatsAppOrder';
 import {communicationSendSuppressionReason} from '../../lib/communications/sendSafety';
 import {sendProvider} from '../../lib/communications/providers/send';
 import {sendDelivery} from '../../lib/communications/delivery';
@@ -24,6 +24,18 @@ beforeEach(()=>{
 });
 afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
 describe('restricted staging WhatsApp order capability',()=>{
+ it.each([
+  ['9000000000','+919000000000','+919000000000'],['(900) 000-0000','+919000000000','+919000000000'],
+  ['+44 7700 900123','+447700900123','+447700900123'],['447700900123','+447700900123','+447700900123'],
+  [null,'+919000000000',null],['','+919000000000',null],['abc','+919000000000',null],
+  ['123','+123',null],['00000000000','+00000000000',null],['1234567890123456','+1234567890123456',null],
+  ['9000000000',null,null],['9000000000','',null],['9000000000','919000000000',null],['9000000000','+919111111111',null],
+ ])('verifies raw %s against saved %s without database initialization', (raw,saved,expected)=>{
+  expect(verifiedStagingWhatsAppOrderPhone(raw,saved)).toBe(expected);
+ });
+ it.each(['919000000000','+91 90000 00000','letters919000000000'])('rejects a noncanonical RPC destination %s even if digits are allowlisted',async destination=>{
+  state.rpc.mockResolvedValue({...binding(),destination});expect(await authorizeStagingWhatsAppOrder(id)).toBeNull();expect(fetch).not.toHaveBeenCalled();
+ });
  it('allows only the database-bound delivery, template, phone and channel',async()=>{
   const auth=await authorizeStagingWhatsAppOrder(id);expect(auth).not.toBeNull();
   expect(isAuthorizedStagingWhatsAppOrder(auth,'WHATSAPP',version,'919000000000')).toBe(true);
@@ -76,11 +88,11 @@ describe('restricted staging WhatsApp order capability',()=>{
   expect(state.rpc.mock.calls).toEqual([['comm_capture_whatsapp_workflows',{p_limit:50}],['comm_dispatch_whatsapp_order_tests',{p_limit:50,p_window:id,p_context:context}]]);
   expect(process.env.COMMUNICATION_DRY_RUN).toBe('true');expect(fetch).not.toHaveBeenCalled();
  });
- it('carries a single-use capability through real delivery and provider boundaries without duplicate QStash sends',async()=>{
-  vi.stubEnv('WHATSAPP_ACCESS_TOKEN','fixture-only');let claimed=false;
+ it.each([['9000000000','+919000000000',true],['(900) 000-0000','+919000000000',true],['+91 90000 00000','+919000000000',true],['+44 7700 900123','+447700900123',true],['9111111111','+919000000000',false],['','+919000000000',false],[null,'+919000000000',false],['9000000000','+919111111111',false]])('verifies %s against %s through delivery and provider boundaries; permitted=%s',async(phone,canonical,allowed)=>{
+  vi.stubEnv('WHATSAPP_ACCESS_TOKEN','fixture-only');vi.stubEnv('COMMUNICATION_ALLOWED_TEST_PHONES',String(canonical)+',+919000000000');let claimed=false;
   state.rows={
    customer_messages:[{id,customer_id:id,order_id:id,title:'Order',body:'Confirmed',metadata:{communication_engine:true,whatsapp_workflow_intent_id:id}}],
-   customers:[{id,name:'Fixture',phone:'+919000000000'}],communication_template_versions:[message],
+   customers:[{id,name:'Fixture',phone,normalized_phone:canonical}],communication_template_versions:[message],
    communication_template_provider_artifacts:[{...artifact,template_version_id:version}],communication_run_recipients:[{id,run_id:id}],
    communication_runs:[{id,dry_run:false,event_context:{event_type:'commerce.order.confirmed',order_id:id},rule_snapshot:{action_config:{}}}],
    orders:[{id,customer_id:id,order_number:'UM-FIXTURE',status:'CONFIRMED',paid_at:new Date().toISOString(),total_paise:750001,discount_paise:0,currency:'INR'}],
@@ -89,13 +101,14 @@ describe('restricted staging WhatsApp order capability',()=>{
   };
   state.rpc.mockImplementation(async(name:string)=>{
    if(name==='comm_claim_delivery'){if(claimed)return [];claimed=true;return [{channel:'WHATSAPP',customer_message_id:id,run_recipient_id:id,template_version_id:version,retry_count:0}];}
-   if(name==='comm_authorize_whatsapp_order_test')return binding();
+   if(name==='comm_authorize_whatsapp_order_test')return {...binding(),destination:allowed?canonical:'+919000000000'};
    if(name==='comm_reserve_whatsapp_order_test')return true;
    if(name==='comm_accept_delivery')state.updates.push({status:'ACCEPTED'});
    return null;
   });
-  const http=vi.fn(async()=>Response.json({messages:[{id:'fixture-message'}]}));vi.stubGlobal('fetch',http);
+  const http=vi.fn(async(_url:unknown,request?:RequestInit)=>{expect(JSON.parse(String(request?.body)).to).toBe(String(canonical).slice(1));expect(state.rpc).toHaveBeenLastCalledWith('comm_reserve_whatsapp_order_test',expect.objectContaining({p_binding:expect.objectContaining({destination:canonical})}));return Response.json({messages:[{id:'fixture-message'}]});});vi.stubGlobal('fetch',http);
   await sendDelivery(id);await sendDelivery(id);
+  if(!allowed){expect(http).not.toHaveBeenCalled();expect(state.rpc.mock.calls.some(([name])=>name==='comm_reserve_whatsapp_order_test')).toBe(false);expect(state.updates).toContainEqual(expect.objectContaining({status:'FAILED_PERMANENT',suppression_reason:'INVALID_DESTINATION'}));return;}
   expect(state.updates).toContainEqual({status:'ACCEPTED'});expect(http).toHaveBeenCalledOnce();
   expect(state.rpc.mock.calls.filter(([name])=>name==='comm_reserve_whatsapp_order_test')).toHaveLength(1);
   expect(process.env.COMMUNICATION_DRY_RUN).toBe('true');

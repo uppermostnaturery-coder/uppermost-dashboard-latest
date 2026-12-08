@@ -4,6 +4,7 @@ import {afterAll,afterEach,beforeAll,beforeEach,describe,expect,it} from 'vitest
 
 const dormantName='20261030065048_dormant_whatsapp_e2e_gate.sql';
 const restrictedName='20261204083747_restricted_whatsapp_order_tests.sql';
+const correctionName='20261208104210_restricted_whatsapp_order_phone_normalization.sql';
 const migration=readFileSync('supabase/migrations/'+restrictedName,'utf8');
 const dormant=readFileSync('supabase/migrations/'+dormantName,'utf8');
 const start=dormant.indexOf('create function private.whatsapp_e2e_context_valid(');
@@ -25,7 +26,7 @@ beforeAll(async()=>{
  create table um_leads(id uuid primary key default gen_random_uuid(),email text not null,phone text,first_name text,last_name text,status text default 'new',consent_email boolean default false,consent_whatsapp boolean default false,consent_recorded_at timestamptz,metadata jsonb default '{}');
  create table whatsapp_messages(id uuid primary key default gen_random_uuid(),lead_id uuid,email text,phone text,template_name text,template_language text,status text,meta_message_id text,created_at timestamptz default now(),sent_at timestamptz,delivered_at timestamptz,read_at timestamptz,failed_at timestamptz);
  grant select,update on um_leads to service_role;`);
- for(const file of readdirSync('supabase/migrations').filter(file=>file.endsWith('.sql')&&file!==dormantName&&file!==restrictedName).sort()){
+ for(const file of readdirSync('supabase/migrations').filter(file=>file.endsWith('.sql')&&file!==dormantName&&file!==restrictedName&&file!==correctionName).sort()){
   await db.exec(readFileSync('supabase/migrations/'+file,'utf8').replace(/create extension if not exists pgcrypto;/gi,''));
  }
  expect((await one("select to_regprocedure('private.whatsapp_e2e_context_valid(jsonb)') missing")).missing).toBeNull();
@@ -37,6 +38,7 @@ afterAll(async()=>{await db?.close();});
 describe('restricted migration without dormant shipment migration',()=>{
  it('installs only the missing validator and restricted-order schema, with working service-only RPCs',async()=>{
   await db.exec(migration);
+  await db.exec(readFileSync('supabase/migrations/'+correctionName,'utf8').replace(/^begin;$/m,'').replace(/^commit;$/m,''));
   expect(await validate(context)).toBe(true);
   expect((await one("select to_regclass('public.communication_whatsapp_e2e_authorizations') old_table,to_regprocedure('public.comm_reserve_whatsapp_e2e(uuid,jsonb)') old_rpc"))).toEqual({old_table:null,old_rpc:null});
   const actor=await one('insert into auth.users(id) values(gen_random_uuid()) returning id');
