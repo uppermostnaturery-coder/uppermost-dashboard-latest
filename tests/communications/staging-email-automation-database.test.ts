@@ -1,6 +1,9 @@
 import {PGlite} from '@electric-sql/pglite';
 import {readFileSync,readdirSync} from 'node:fs';
 import {beforeAll,afterAll,beforeEach,describe,it,expect} from 'vitest';
+import {resolveMessageVariables} from '../../lib/communications/variables';
+import {validateEmailVariables} from '../../lib/communications/stagingEmailAutomation';
+import {compileEmail} from '../../lib/communications/email';
 let db:PGlite;let serial=0;let version:string;let rule:string;
 const context={environment:'preview',branch:'staging',project_ref:'jwsivyxapfnyaafdcdos',base_url:'https://staging.uppermost.store',dry_run:true,customer_origin:'https://shining-patterns-900607--uppermost-staging-q827fsqyv.framer.app'};
 async function one<T=Record<string,any>>(sql:string,args:unknown[]=[]){return (await db.query<T>(sql,args)).rows[0];}
@@ -15,9 +18,9 @@ beforeAll(async()=>{
  create table um_leads(id uuid primary key default gen_random_uuid(),first_name text,last_name text,email text,phone text,status text default 'new',consent_email boolean default false,consent_whatsapp boolean default false,consent_recorded_at timestamptz,metadata jsonb default '{}');
  create table brevo_email_events(id uuid default gen_random_uuid(),email text,event text,message_id text,event_timestamp timestamptz default now());`);
  for(const f of readdirSync('supabase/migrations').filter(f=>f.endsWith('.sql')).sort())await db.exec(readFileSync('supabase/migrations/'+f,'utf8').replace(/create extension if not exists pgcrypto;/gi,''));
- version=(await one("select comm_create_template_version($1,null) id",[JSON.stringify({logical_key:'UPPERMOST_ORDER_CONFIRMATION_V1',name:'Order',channel:'EMAIL',category:'TRANSACTIONAL',subject:'Order {{order_number}}',html_content:'<p>{{order_number}}</p>',structured_content:{},change_reason:'Staging test',parameter_schema:{required:['order_number']}})])).id;
+ version=(await one("select comm_create_template_version($1,null) id",[JSON.stringify({logical_key:'UPPERMOST_ORDER_CONFIRMATION_V1',name:'Order',channel:'EMAIL',category:'TRANSACTIONAL',subject:'Order {{order_number}}',html_content:'<p>{{order_number}} {{name}} {{payment_status}} {{company_address}}</p>',structured_content:{},change_reason:'Staging test',parameter_schema:{required:['order_number','name','payment_status','company_address']}})])).id;
  await db.query('select comm_activate_template($1)',[version]);
- rule=(await one("insert into communication_rules(name,status,trigger_type,trigger_event_type,condition_config,action_config) values('UPPERMOST_ORDER_CONFIRMATION_V1','ACTIVE','EVENT','commerce.order.confirmed','{\"field\":\"order_count\",\"op\":\"gte\",\"value\":1}',$1) returning id",[JSON.stringify({templates:{EMAIL:version},variables:{}})])).id;
+ rule=(await one("insert into communication_rules(name,status,trigger_type,trigger_event_type,condition_config,action_config) values('UPPERMOST_ORDER_CONFIRMATION_V1','ACTIVE','EVENT','commerce.order.confirmed','{\"field\":\"order_count\",\"op\":\"gte\",\"value\":1}',$1) returning id",[JSON.stringify({templates:{EMAIL:version},variables:{company_address:'Fixture business address'}})])).id;
  for(const wf of (await db.query<{workflow:string;rule_name:string}>("select workflow,rule_name from communication_email_workflows where workflow<>'ORDER_CONFIRMATION'")).rows){
   const category=['PAYMENT_FAILED','SHIPPING_UPDATE','DELIVERY_CONFIRMATION'].includes(wf.workflow)?'TRANSACTIONAL':'MARKETING';
   const v=(await one('select comm_create_template_version($1,null) id',[JSON.stringify({logical_key:wf.rule_name,name:wf.rule_name,channel:'EMAIL',category,subject:'Test',html_content:'<p>{{name}}</p>',structured_content:{},parameter_schema:{required:['name']},change_reason:'Database fixture'})])).id;
@@ -55,6 +58,29 @@ async function prepareSubject(customer:string,w:string){
 }
 async function captureEvent(customer:string,type:string){const e=await one('select id from integration_outbox where customer_id=$1 and event_type=$2 order by created_at desc,id desc limit 1',[customer,type]);await db.query('select comm_apply_projection($1)',[e.id]);await db.query('select comm_email_capture($1,$2)',[e.id,context]);}
 describe('durable staging EMAIL authorization',()=>{
+ it('renders payment_status from the actual verified SQL context for an order confirmation',async()=>{
+  const f=await fixture();const {context:ctx}=await inspect(f.d);
+  expect(ctx.reason).toBeUndefined();expect(ctx.facts.payment_status).toBe('CAPTURED');
+  const variables=resolveMessageVariables(ctx.customer,{title:'Uppermost',body:''},ctx.facts,ctx.rule.action_config.variables,ctx.version.parameter_schema.required);
+  expect(()=>validateEmailVariables(ctx.version,variables,ctx.origin)).not.toThrow();
+  expect(compileEmail(ctx.version.html_content,variables).html).toContain('CAPTURED Fixture business address');
+  expect(ctx.facts.event_type).toBe('commerce.order.confirmed');
+  expect(variables.payment_status).toBe('CAPTURED');
+  expect(variables.event_at).toBe(ctx.source_at);
+  expect((await one('select count(*)::int n from communication_email_attempts where delivery_id=$1',[f.d])).n).toBe(0);
+ });
+ it.each([['PAYMENT_FAILED','FAILED','payment_status','commerce.payment.changed'],['SHIPPING_UPDATE','SHIPPED','shipment_status','commerce.shipment.changed'],['DELIVERY_CONFIRMATION','DELIVERED','shipment_status','commerce.shipment.changed']])('renders verified status for %s from SQL through the variable resolver',async(w,status,key,eventType)=>{
+  const f=await fixture();await db.query('update communication_email_workflows set enabled=true where workflow=$1',[w]);
+  if(w==='PAYMENT_FAILED'){
+   await db.query("update orders set status='PAYMENT_PENDING',paid_at=null where id=$1",[f.o]);await db.query("update payment_attempts set status='FAILED',normalized_state='FAILED_RETRYABLE' where order_id=$1",[f.o]);
+  }else{const shipment=(await one("insert into shipments(order_id,status) values($1,'PENDING') returning id",[f.o])).id;await db.query('update shipments set status=$1 where id=$2',[status,shipment]);}
+  await captureEvent(f.c,eventType);const d=await prepareSubject(f.c,w);const {context:ctx}=await inspect(d);expect(ctx.reason).toBeUndefined();
+  const variables=resolveMessageVariables(ctx.customer,{title:'Uppermost',body:''},ctx.facts,{[key]:'FORGED'},[key]);
+  const template={html_content:`<p>{{${key}}}</p>`,parameter_schema:{required:[key]}};
+  expect(()=>validateEmailVariables(template,variables,ctx.origin)).not.toThrow();
+  expect(compileEmail(template.html_content,variables).html).toBe(`<p>${status}</p>`);
+  expect(ctx.facts.event_type).toBe(eventType);expect(ctx.facts.status).toBe(status);
+ });
  it('accepts a new owned captured order, reserves once and snapshots recipient',async()=>{const f=await fixture(),v=await inspect(f.d);expect(v.context.reason).toBeUndefined();expect(await reserve(f.d,v.fingerprint)).toEqual({reserved:true});expect((await reserve(f.d,v.fingerprint)).reason).toBe('EMAIL_ATTEMPT_ALREADY_RESERVED');expect((await one('select recipient_email from message_deliveries where id=$1',[f.d])).recipient_email).toMatch(/@example.test$/);});
  it('immediately honors the off switch at provider reservation',async()=>{const f=await fixture(),v=await inspect(f.d);await db.exec('update communication_email_policy set enabled=false');expect((await reserve(f.d,v.fingerprint)).reason).toBe('STAGING_EMAIL_DISABLED');});
  it('rejects production context',async()=>{const f=await fixture();expect((await one('select comm_email_context($1,$2) result',[f.d,{...context,environment:'production'}])).result.reason).toBe('STAGING_EMAIL_CONFIGURATION_INVALID');});
