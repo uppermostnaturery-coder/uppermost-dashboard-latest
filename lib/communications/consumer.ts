@@ -3,6 +3,7 @@ import { publishOutbox,type Outbox } from "./transport";
 import { sendDelivery } from "./delivery";
 import {enqueueWhatsAppPreparation,prepareWhatsAppWorkflows,isManagedWhatsAppRule,stagingWhatsAppWorkflowsEnabled} from './whatsappWorkflows';
 import {retryDelay} from './providers/http';
+import {captureStagingEmail,isManagedStagingEmailRule,stagingEmailConfigured} from './stagingEmailAutomation';
 export async function consumeOutbox(id:string) {
  const result=await db.from('integration_outbox').select('*').eq('id',id).eq('provider','COMMUNICATIONS').single();assertDb(result);
  const event=result.data as Outbox & {status:string;next_attempt_at?:string|null};if(event.status==='completed'||event.status==='failed')return;
@@ -11,9 +12,14 @@ export async function consumeOutbox(id:string) {
  try {
   if(event.operation==='EVENT'){
    await rpc('comm_apply_projection',{p_outbox_id:id});
+   if(stagingEmailConfigured()){
+    // Separate durable child: EMAIL preparation failure cannot hold WhatsApp routing.
+    assertDb(await db.from('integration_outbox').upsert({provider:'COMMUNICATIONS',operation:'EMAIL_EVENT',aggregate_id:id,idempotency_key:`email-source:${event.event_id}`,event_type:'communication.email.prepare',lane:'REALTIME',payload:{provider:'orchestration'}},{onConflict:'idempotency_key',ignoreDuplicates:true}));
+   }
    if(event.customer_id&&!event.payload.projection_only){
     const rules=await db.from('communication_rules').select('id,version,name').eq('status','ACTIVE').eq('trigger_type','EVENT').eq('trigger_event_type',event.event_type).limit(20);assertDb(rules);
     for(const r of rules.data||[]){
+     if(isManagedStagingEmailRule(r.name))continue;
      if(stagingWhatsAppWorkflowsEnabled()&&isManagedWhatsAppRule(r.name))continue;
      await rpc('comm_start_run',{p_rule_id:r.id,p_expected_next:null,p_next:null,p_key:`event:${event.event_id}:${r.id}:${r.version}`,p_dry:process.env.COMMUNICATION_DRY_RUN!=='false',p_subject:event.customer_id,p_message:event.payload.message_id||null,p_context:{...event.payload,event_type:event.event_type}});
     }
@@ -27,7 +33,8 @@ export async function consumeOutbox(id:string) {
     return;
    }
    await prepareWhatsAppWorkflows(event.payload.phase);
-  }else if(event.operation==='AUDIENCE')await rpc('comm_snapshot_batch',{p_run_id:event.aggregate_id});
+  }else if(event.operation==='EMAIL_EVENT')await captureStagingEmail(event.aggregate_id);
+  else if(event.operation==='AUDIENCE')await rpc('comm_snapshot_batch',{p_run_id:event.aggregate_id});
   else if(event.operation==='RECIPIENTS')await rpc('comm_prepare_recipients',{p_run_id:event.aggregate_id});
   else if(event.operation==='SEND')await sendDelivery(event.aggregate_id);
   else if(event.operation==='OTP'){ const {deliverOtp}=await import('./otp');await deliverOtp(event.aggregate_id); }

@@ -2,6 +2,7 @@ import { providerRequest,ProviderError } from './http';
 import {communicationSendSuppressionReason} from '../sendSafety';
 import {reserveStagingWhatsAppOrder,type StagingWhatsAppOrderAuthorization} from '../stagingWhatsAppOrder';
 import { compileEmail,assertProviderReady } from '../email';
+import {isEmailAutomationAuthorization,reserveEmailAutomation,stagingEmailConfigured,type EmailAutomationAuthorization} from '../stagingEmailAutomation';
 import { stagingEmailSuppressionReason,isAuthorizedStagingTemplateTest,isAuthorizedStagingOrderConfirmation,type StagingTemplateTestAuthorization,type StagingOrderConfirmationAuthorization } from '../stagingEmailSafety';
 export type ProviderMessage={id?:string;channel:string;category:string;subject?:string|null;html_content?:string|null;text_content?:string|null;structured_content?:Record<string,unknown>;parameter_schema?:Record<string,unknown>};
 const required=(name:string)=>{const value=process.env[name];if(!value)throw new ProviderError('FAILED_PERMANENT',0,'PROVIDER_UNCONFIGURED');return value;};
@@ -10,15 +11,21 @@ function textVariables(source:string,variables:Record<string,unknown>){
  if(/[\r\n]/.test(source))throw new ProviderError('FAILED_PERMANENT',0,'INVALID_SUBJECT');
  return source.replace(/{{\s*(\w+)\s*}}/g,(_,key:string)=>{if(!(key in variables))throw new ProviderError('FAILED_PERMANENT',0,'MISSING_VARIABLE');return String(variables[key]).replace(/[\r\n]/g,' ');});
 }
-export async function sendProvider(message:ProviderMessage,artifact:Record<string,unknown>|null,destination:string,variables:Record<string,unknown>,fetcher=fetch,test?:StagingTemplateTestAuthorization|null,authorization?:StagingOrderConfirmationAuthorization|null,whatsappAuthorization?:StagingWhatsAppOrderAuthorization|null):Promise<string>{
+export async function sendProvider(message:ProviderMessage,artifact:Record<string,unknown>|null,destination:string,variables:Record<string,unknown>,fetcher=fetch,test?:StagingTemplateTestAuthorization|null,authorization?:StagingOrderConfirmationAuthorization|null,whatsappAuthorization?:StagingWhatsAppOrderAuthorization|null,emailAuthorization?:EmailAutomationAuthorization|null):Promise<string>{
+ const verifiedEmail=isEmailAutomationAuthorization(emailAuthorization,message,destination,variables);
+ if(stagingEmailConfigured()&&message.channel==='EMAIL'&&!verifiedEmail)throw new ProviderError('FAILED_PERMANENT',0,'STAGING_EMAIL_AUTHORIZATION_REQUIRED');
  const suppression=communicationSendSuppressionReason({authorization,whatsappAuthorization,channel:message.channel,versionId:message.id,destination});
- if(suppression)throw new ProviderError('FAILED_PERMANENT',0,suppression);
+ if(suppression&&!verifiedEmail)throw new ProviderError('FAILED_PERMANENT',0,suppression);
  const emailSuppression=message.channel==='EMAIL'||message.channel==='LEMLIST'?stagingEmailSuppressionReason():null;
- if(emailSuppression&&!isAuthorizedStagingOrderConfirmation(authorization,message.channel,message.id,destination)&&!(message.channel==='EMAIL'&&artifact?.sync_mode==='DIRECT_CONTENT'&&isAuthorizedStagingTemplateTest(test,message.id,destination)))throw new ProviderError('FAILED_PERMANENT',0,emailSuppression);
+ if(emailSuppression&&!verifiedEmail&&!isAuthorizedStagingOrderConfirmation(authorization,message.channel,message.id,destination)&&!(message.channel==='EMAIL'&&artifact?.sync_mode==='DIRECT_CONTENT'&&isAuthorizedStagingTemplateTest(test,message.id,destination)))throw new ProviderError('FAILED_PERMANENT',0,emailSuppression);
  assertProviderReady(message.channel,message.category,artifact);
  if(message.channel==='EMAIL'){
   const html=compileEmail(message.html_content||message.text_content||'',variables);
-  const result=await providerRequest('https://api.brevo.com/v3/smtp/email',{method:'POST',headers:headers({'api-key':required('BREVO_API_KEY')}),body:JSON.stringify({sender:{email:required('COMMUNICATION_EMAIL_FROM'),name:'Uppermost'},to:[{email:destination}],subject:textVariables(message.subject||'Uppermost',variables),...(artifact?.sync_mode==='PROVIDER_TEMPLATE'?{templateId:Number(artifact.provider_template_id),params:variables}:{htmlContent:html.html})})},fetcher);
+  const request={method:'POST',headers:headers({'api-key':required('BREVO_API_KEY')}),body:JSON.stringify({sender:{email:required('COMMUNICATION_EMAIL_FROM'),name:'Uppermost'},to:[{email:destination}],subject:textVariables(message.subject||'Uppermost',variables),...(artifact?.sync_mode==='PROVIDER_TEMPLATE'?{templateId:Number(artifact.provider_template_id),params:variables}:{htmlContent:html.html})})};
+  if(verifiedEmail)await reserveEmailAutomation(emailAuthorization!,message,destination,variables);
+  let result:Record<string,unknown>;
+  try{result=await providerRequest('https://api.brevo.com/v3/smtp/email',request,fetcher);}
+  catch(error){if(verifiedEmail&&error instanceof ProviderError&&error.code!=='PROVIDER_HTTP_429'&&error.state==='FAILED_RETRYABLE')throw new ProviderError('RECONCILIATION_PENDING',0,'AMBIGUOUS_BREVO_RESPONSE');throw error;}
   if(!result.messageId)throw new ProviderError('RECONCILIATION_PENDING',0,'MISSING_PROVIDER_MESSAGE_ID');return String(result.messageId);
  }
  if(message.channel==='WHATSAPP'){

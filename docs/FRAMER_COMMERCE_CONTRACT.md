@@ -12,6 +12,10 @@ No secret belongs in Framer. Framer may receive the Razorpay **key ID**, which i
 
 ## 1. Base URL, JSON, money, and time
 
+### Staging-only communication recovery addition (15 December 2026)
+
+The staging EMAIL extension adds `GET /api/communications/email/recovery?token=<43-character capability>` and `POST /api/communications/email/cart`. Both require the exact configured Framer staging Origin and the enabled staging context. Recovery returns `{items, requires_fresh_quote:true, expires_at}` only; no customer contact/address, quote token, provider token or prices are returned. GET cannot charge. Expired, purchased, changed or pending-payment subjects return a normalized 409. Cart POST accepts only `{items: CartLine[]}` plus `Authorization: Bearer <cart_session_token>` returned by the completed, consented signup flow; it accepts no email/customer ID/status/total/URL authority. All existing commerce endpoints and checkout request body/hash remain unchanged. Recovery restores choices into the existing drawer, requests a fresh quote and follows existing prepare/verify/idempotency. See `UPPERMOST_FRAMER_INTEGRATION.md` for publication acceptance. This API addition does not publish the external Framer adapter.
+
 - Prefix every path below with the deployed backend origin, for example `https://api.example.com`.
 - POST requests use `Content-Type: application/json`.
 - POST bodies are limited to 128 KiB.

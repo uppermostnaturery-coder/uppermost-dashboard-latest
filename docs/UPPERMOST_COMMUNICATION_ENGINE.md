@@ -4,6 +4,14 @@ Repository implementation, 7 October 2026. Production activation is a separate m
 
 ## Authority and isolation
 
+### Permanent staging EMAIL mode
+
+`COMMUNICATION_STAGING_EMAIL_ENABLED=true` is an EMAIL-only exception bound to exact Preview/staging/project/API/customer origins while global `COMMUNICATION_DRY_RUN=true` remains mandatory. `communication_email_policy.enabled=false` is the immediate database off switch. Policy/workflow activation epochs reject historical events and queued work; normal sends require current ACTIVE rule/version and server-owned subjects. The CONTROLLED stage permits the first approved inbox. After independent inbox receipt confirmation, OPEN clears the controlled destination and permits any valid backend-owned eligible staging customer email. No renewable time window or permanent recipient allowlist applies in OPEN.
+
+The durable `communication_email_days`/`communication_email_attempts` records cap Brevo at 50 attempts per Asia/Kolkata day, including ambiguous/rejected attempts. A duplicate invocation cannot reserve twice. `comm_email_inspect` verifies source facts for rendering; `comm_email_reserve` repeats checks against current policy, customer, rule/version, consent, quiet hours, frequency cap and financial/shipment state immediately before HTTP. Changed facts block access. Existing global/WhatsApp/OTP/Lemlist controls retain their independent behavior. New subjects reuse existing rules, runs, recipients, outbox and deliveries.
+
+Recovery is separately gated by `recovery_ready` until the external Framer adapter is published and verified. DRAFT candidate tests require a server-verified ADMIN, exact controlled subject/version/rule snapshots and CONTROLLED policy; they cannot authorize normal OPEN automation. Every delayed workflow needs distinct real-delay evidence. Do not replay DRY_RUN or ambiguous deliveries to test a rollout.
+
 Commerce remains authoritative in its existing tables and services. Pricing, quotes, checkout request hashing, Razorpay activation, subscriptions, fulfillment and renewal scheduling retain their existing contracts. Communications never change prices, orders or subscription state. An offer reference is a CTA reference; the pricing engine still evaluates its eligibility.
 
 `integration_outbox` was present in the live database but absent from repository migration history, with no rows or producers at audit time. The new additive migration reconciles that drift and reuses this table. Its existing lowercase business statuses remain; new transport statuses, event IDs, lanes and leases describe communication work. No second generic message ledger or broker is introduced.

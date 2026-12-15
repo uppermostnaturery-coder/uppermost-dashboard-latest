@@ -3,6 +3,7 @@ import { parseCondition } from "./dsl";
 import { nextRuns } from "./schedule";
 import { db,rpc,assertDb } from "./store";
 import { publishOutbox } from "./transport";
+import {dispatchStagingEmail,isManagedStagingEmailRule,stagingEmailConfigured} from './stagingEmailAutomation';
 import {enqueueWhatsAppPreparation,isManagedWhatsAppRule,stagingWhatsAppWorkflowsEnabled} from './whatsappWorkflows';
 export const ruleSchema = z.object({
  name:z.string().min(1).max(160),description:z.string().max(1000).default(''),status:z.enum(['DRAFT','ACTIVE','PAUSED','ARCHIVED']).default('DRAFT'),
@@ -18,10 +19,13 @@ export const ruleSchema = z.object({
  if(v.valid_from&&v.valid_until&&v.valid_until<=v.valid_from)c.addIssue({code:'custom',message:'Invalid validity range'});
 });
 export async function dispatchCommunications() {
+ let emailPreparationFailure:unknown;
+ try{if(stagingEmailConfigured())await dispatchStagingEmail();}catch(error){emailPreparationFailure=error;}
  const now=new Date();
  const result=await db.from('communication_rules').select('id,version,name,next_run_at,cron_expression,timezone').eq('status','ACTIVE').eq('trigger_type','SCHEDULE').lte('next_run_at',now.toISOString()).order('next_run_at').limit(20);assertDb(result);
  let runs=0;
  for(const rule of result.data||[]){
+  if(isManagedStagingEmailRule(rule.name))continue;
   if(stagingWhatsAppWorkflowsEnabled()&&isManagedWhatsAppRule(rule.name))continue;
   const next=nextRuns(rule.cron_expression,rule.timezone,now,1)[0];
   const id=await rpc('comm_start_run',{p_rule_id:rule.id,p_expected_next:rule.next_run_at,p_next:next,p_key:`schedule:${rule.id}:${rule.version}:${rule.next_run_at}`,p_dry:process.env.COMMUNICATION_DRY_RUN!=='false'});if(id)runs++;
@@ -43,5 +47,6 @@ export async function dispatchCommunications() {
  // Even a failed WhatsApp handoff must not prevent publication of EMAIL work.
  const publication=await publishOutbox();
  if(preparationFailure)throw preparationFailure;
+ if(emailPreparationFailure)throw emailPreparationFailure;
  return {runs,...publication};
 }

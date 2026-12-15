@@ -31,6 +31,18 @@ export async function communicationOverview(){
  return {providers,daily,processing:traffic.filter(d=>d.status==='SENDING').length,retrying:traffic.filter(d=>d.status==='FAILED_RETRYABLE').length,dlq:traffic.filter(d=>['FAILED_PERMANENT','RECONCILIATION_PENDING'].includes(d.status)).length+(outbox.data||[]).filter(o=>o.status==='failed').length,outbox_backlog:pending.length,outbox_oldest_at:pending[0]?.created_at||null,runs:runs.data,sample_limit:1000,dry_run:process.env.COMMUNICATION_DRY_RUN!=='false'};
 }
 export async function communicationMutation(operation:string,input:unknown,actor:string){
+ if(operation==='STOP_STAGING_EMAIL'){
+  const {stagingEmailContext}=await import('../communications/stagingEmailAutomation');stagingEmailContext();
+  assertDb(await db.from('communication_email_policy').update({enabled:false,updated_at:new Date().toISOString()}).eq('singleton',true));return {disabled:true};
+ }
+ if(operation==='OPEN_STAGING_EMAIL'){
+  const v=z.object({delivery_id:z.uuid(),receipt_reference:z.string().min(1).max(500)}).strict().parse(input);const {stagingEmailContext}=await import('../communications/stagingEmailAutomation');
+  await rpc('comm_email_open',{p_delivery:v.delivery_id,p_receipt_reference:v.receipt_reference,p_actor:actor,p_context:stagingEmailContext()});return {stage:'OPEN'};
+ }
+ if(operation==='TEST_EMAIL_EVENT'){
+  const v=z.object({subject_id:z.uuid()}).strict().parse(input);const {stagingEmailContext}=await import('../communications/stagingEmailAutomation');
+  return rpc('comm_email_candidate',{p_subject:v.subject_id,p_actor:actor,p_context:stagingEmailContext()});
+ }
  if(operation==='SAVE_PREFERENCE'){
   const v=z.object({customer_id:id,channel:z.enum(['EMAIL','WHATSAPP','SMS']),purpose:z.enum(['TRANSACTIONAL','MARKETING']),allowed:z.boolean(),evidence_reference:z.string().min(1).max(500)}).strict().parse(input);
   const {evidence_reference,...preference}=v;

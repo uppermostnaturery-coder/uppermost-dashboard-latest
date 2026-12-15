@@ -4,6 +4,7 @@ import { sendProvider,type ProviderMessage } from './providers/send';
 import { ProviderError,retryDelay } from './providers/http';
 import { resolveMessageVariables } from './variables';
 import {loadOrderConfirmationFacts} from './orderConfirmation';
+import {stagingEmailConfigured,deliverStagingEmail} from './stagingEmailAutomation';
 import {communicationSendSuppressionReason} from './sendSafety';
 import {authorizeStagingWhatsAppOrder,verifiedStagingWhatsAppOrderPhone} from './stagingWhatsAppOrder';
 import {stagingWhatsAppWorkflowsEnabled} from './whatsappWorkflows';
@@ -13,6 +14,9 @@ export async function sendDelivery(id:string){
  const delivery=claimed[0];const started=Date.now();let providerAttempted=false;
  const deliveryFetch:typeof fetch=(...args)=>{providerAttempted=true;return fetch(...args);};
  try{
+  if(delivery.channel==='EMAIL'&&stagingEmailConfigured()){
+   await deliverStagingEmail(delivery,id,deliveryFetch);return;
+  }
   if(delivery.channel==='WHATSAPP'&&stagingWhatsAppWorkflowsEnabled()){
    const reason=await rpc<string|null>('comm_whatsapp_delivery_permission',{p_delivery_id:id});
    if(typeof reason==='string'&&reason){assertDb(await db.from('message_deliveries').update({status:'SUPPRESSED',lease_until:null,suppression_reason:reason}).eq('id',id));return;}

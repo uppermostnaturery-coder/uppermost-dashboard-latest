@@ -545,6 +545,12 @@ For the 5 October 2026 embedded-token reconciliation deployment, the operator co
 
 ## Customer Messaging
 
+### Approved staging EMAIL automation extension (15 December 2026)
+
+Preview branch `staging`, database `jwsivyxapfnyaafdcdos` and the exact configured staging API/customer origins may run EMAIL automation while global communication dry-run remains true. This exception has an environment enable flag, immediate database off switch, durable maximum 50 Brevo attempts per Asia/Kolkata day and per-workflow fresh-source cutoffs. The first phase is restricted to the approved controlled inbox; after explicit inbox receipt confirmation the OPEN phase permits any valid backend-owned staging customer email without a recipient allowlist or renewable window. Other channels and production receive no permission from this exception.
+
+Normal delivery requires current ACTIVE rule/template, exact customer/source ownership and verified persisted order/payment/shipment facts. Marketing consent, opt-out, quiet hours, frequency limits and purchase suppression remain mandatory. A final database reservation revalidates authorization immediately before Brevo access. Ambiguous outcomes are quarantined. Recovery capabilities return safe product choices to the existing Framer drawer, which obtains a fresh quote and follows unchanged checkout/idempotency rules; a link GET cannot charge or authorize a changed quote. No historical campaign backfill is authorized. See the approved `docs/superpowers/specs/2026-12-15-staging-email-automation-design.md`.
+
 ### Approved downstream communication extension (7 October 2026)
 
 Operator-only Communications and Offers screens are hosted in this repository;
